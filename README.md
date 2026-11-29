@@ -6,7 +6,11 @@
 > MiSTer branch's r-vax core, which implements the VAX 8600 as software
 > sees it, runs on the Arty S7-50 with DDR3L main memory and an RP07 on a
 > microSD card, and boots the unmodified 4.3BSD GENERIC kernel to
-> multi-user mode at power-up. 4.3BSD takes it for a VAX 8600, and so does
+> multi-user mode at power-up. 4.3BSD rebuilds itself on the board: its
+> kernel, and with `make build` its whole source tree in 10.5 hours, with
+> the same result as on SIMH
+> ([4.3BSD rebuilds itself](arty/README.md#43bsd-rebuilds-itself)).
+> 4.3BSD takes it for a VAX 8600, and so does
 > VMS: VAX/VMS V4.6 (1987) boots from another card in 33 seconds and takes
 > logins on the console and the DZ11 line. DEC's VAX C V2.4 and VAX FORTRAN
 > V4.7 install on it and compile, link and run programs on the board

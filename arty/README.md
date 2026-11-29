@@ -58,6 +58,42 @@ SD card, and the kernel checks the file systems and runs `/etc/rc`: about
 two minutes to `login:`. `reboot` boots again; `shutdown -h now` halts in
 the console monitor.
 
+### 4.3BSD rebuilds itself
+
+4.3BSD builds its own kernel and its whole source tree on the board
+(29 November 2026):
+
+- **The kernel.** With [43bsd/ARTY](43bsd/ARTY) (the 8600 only, root and
+  swap on hp0) in `/sys/conf`: `config ARTY`, `make depend` (6 min 30 s)
+  and `make` (27 min). The new kernel boots as `/vmunix`.
+- **The world.** `cd /usr/src; make build` ran for 10 h 32 min with no
+  panic or hang: `/usr/include`, libc, the C compiler and libc again, the
+  C compiler again, `usr.lib`, then `bin`, `usr.bin`, `etc`, `ucb`, `new`,
+  `games`, `local` and `old` (11,290 lines of log). `fsck` found the file
+  systems clean.
+- **The same result as SIMH.** The same build on SIMH's vax8600 (15 min)
+  gave the same files. Every member of every library is the same (dates
+  and modes aside), and so are `ccom`, `cpp`, `c2`, `as`, `ld` and `cc`.
+  The other files differ only in the dates and the host name built into
+  them, or are Lisp images dumped at build time.
+
+How it was set up: the sources go on the RP07's g partition, free on
+`make disk`'s card: `newfs hp0g rp07`, mount it on `/usr/src`, and
+extract `src.tar` there and `new.tar` in `/usr/src/new` (the distribution
+tape's files 7 and 8); add `/dev/hp0g:/usr/src:rw:1:3` to `/etc/fstab`.
+Before building:
+
+- set the date (`date yymmddhhmm`); files dated before the sources
+  confuse `make`;
+- in `/usr/src/Makefile`, add `sleep 2` after `cd lib; make clean`. On a
+  fast machine (SIMH) the `vax` and `compat` directories of libc are
+  cleaned in the same second that `make` starts again, `make` takes them
+  for up to date, and libc has no `vaxlib`;
+- run the build from `sh`: root's shell is `csh`, which has no `2>&1`.
+
+`make build` reports one failure, the same on SIMH: `usr.lib/sendmail`'s
+Makefile looks for `cf` in the wrong directory.
+
 ## VMS
 
 ![VAX/VMS V4.6 booting on the Arty S7 from the boot ROM: RESET to show device](docs/boot-vms46.gif)
@@ -599,7 +635,7 @@ change the range in `sim/sim_b_top.v`).
 | `xdc/`, `tcl/` | constraints; Vivado scripts (MIG, bitstream, JTAG, flash) |
 | `sim/` | the bench: `sim_b_top.v`, MIG and SD models, `tb_arty.cpp` |
 | `tools/` | `vaxcon.py` (console scripts), `mkvxld.py` (download frames), `mkbootrom.py`, `concast.py` (console recording), `mkvmsboot.py` (VMB boot frames), `vmscast.py` (VMS boot and recording) |
-| `43bsd/` | the 4.3BSD install: `make43.sh`, `mktap.py`, SIMH scripts |
+| `43bsd/` | the 4.3BSD install: `make43.sh`, `mktap.py`, SIMH scripts; `ARTY`, a kernel configuration for the board |
 | `vms/` | the VAX/VMS V4.6 install: `mkvms46.py` (SIMH on a pty), `stabackit.py` (standalone BACKUP from the tape) |
 
 4.3BSD itself is not in this repository; `make disk` fetches it from

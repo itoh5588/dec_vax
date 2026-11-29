@@ -1,0 +1,27 @@
+#
+# ARTY - 4.3BSD on the Arty S7 (VAX 8600 in an FPGA)
+#
+machine		vax
+cpu		"VAX8600"
+ident		ARTY
+timezone	8 dst
+maxusers	8
+options		QUOTA
+options		INET
+options		NS
+options		"TCP_COMPAT_42"
+
+config		vmunix		root on hp0 swap on hp0b
+
+controller	mba0	at nexus ?
+controller	mba1	at nexus ?
+controller	uba0	at nexus ?
+disk		hp0	at mba? drive 0
+disk		hp1	at mba? drive ?
+master		ht0	at mba? drive ?
+tape		tu0	at ht0 slave 0
+device		dz0	at uba? csr 0160100 flags 0xff	vector dzrint dzxint
+device		de0	at uba? csr 0174510	vector deintr
+pseudo-device	pty
+pseudo-device	loop
+pseudo-device	ether

@@ -530,16 +530,17 @@ These steps were checked end to end on the board: a disk from `make disk`
 ## The bitstream
 
 **A prebuilt one**, to try the board without building:
-[`releases/arty-s7_20261128.bit`](../releases/arty-s7_20261128.bit)
-(sha256 `db3389233243640d3afaeeab242e3533f01e3c58cd391b08bd5a1c8aed09ce40`),
-built by `make bit VMB=vmb.exe` from 60c69b4 (with the fix for halt code
-5; VMS V4.6 booted from its ROM 20 times in a row on the board). Its boot
+[`releases/arty-s7_20261129.bit`](../releases/arty-s7_20261129.bit)
+(sha256 `3a43accb1be74495fc374c7ed5e6277108577dc8612ac5d18e07e99d5ddf6a73`),
+built by `make bit VMB=vmb.exe` from 672c7ad (with upstream's INSQUE fix;
+4.3BSD and VMS V4.6 booted from its ROM on the board, and from the SPI
+flash). Its boot
 ROM holds 4.3BSD's `/boot` and VMB (open-simh's `VAX/vmb.exe`): SW1 off boots 4.3BSD, SW1 on boots VMS, from the card in
 the slot. Load it with Vivado (or Vivado Lab), from `arty/`:
 
 ```sh
-vivado -mode batch -nojournal -nolog -source tcl/program.tcl -tclargs ../releases/arty-s7_20261128.bit   # JTAG
-vivado -mode batch -nojournal -nolog -source tcl/flash.tcl -tclargs ../releases/arty-s7_20261128.bit     # SPI flash
+vivado -mode batch -nojournal -nolog -source tcl/program.tcl -tclargs ../releases/arty-s7_20261129.bit   # JTAG
+vivado -mode batch -nojournal -nolog -source tcl/flash.tcl -tclargs ../releases/arty-s7_20261129.bit     # SPI flash
 ```
 
 The disks are not included: `make disk` for 4.3BSD, `make vms46` for
@@ -569,15 +570,15 @@ The figures below are for this bitstream, as built by
 | Defines | `MISTER CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=40 VAX_EXT_MEM ARTY_MEM_KB=32768 ARTY_SD ARTY_BOOTROM VAX_UNIBUS ARTY_DZ` |
 | Clocks | 100 MHz in → MMCM: core 40 MHz, MIG system 160 MHz, MIG reference 200 MHz; MIG UI 80 MHz (DDR3L at 320 MHz, 640 MT/s) |
 | MIG | mig_7series 4.2, MT41K128M16XX-15E (DDR3L 1.35 V, x16), 3125 ps, PHY 4:1, BL8, native interface; 32 MB of the 256 MB used |
-| Timing | WNS +1.240 ns, WHS +0.016 ns (all constraints met), both on the core clock; the MIG UI clock: WNS +4.238 ns |
+| Timing | WNS +1.344 ns, WHS +0.035 ns (all constraints met); the core clock: WNS +1.408 ns, WHS +0.035 ns; the MIG UI clock: WNS +4.498 ns |
 | Configuration | SPI x4, 33 MHz, compressed; `USR_ACCESS` = build time |
 
 Utilization after routing:
 
 | Resource | Used | Available | % |
 |---|---:|---:|---:|
-| Slice LUTs | 29,098 | 32,600 | 89.3 |
-| &nbsp;&nbsp;as logic | 27,997 | 32,600 | 85.9 |
+| Slice LUTs | 29,094 | 32,600 | 89.2 |
+| &nbsp;&nbsp;as logic | 27,993 | 32,600 | 85.9 |
 | &nbsp;&nbsp;as memory | 1,101 | 9,600 | 11.5 |
 | Slice registers | 16,205 | 65,200 | 24.9 |
 | Block RAM tiles | 50 | 75 | 66.7 |
@@ -585,8 +586,8 @@ Utilization after routing:
 | MMCM / PLL | 2 / 1 | 5 / 5 | |
 | I/O | 70 | 210 | 33.3 |
 
-By block (LUTs): `vax_core` 22,789 (of it the CPU 16,957), the MIG 3,703,
-the SD card 807, the DZ11 346, the MIG bridge 71. The block RAM holds the
+By block (LUTs): `vax_core` 22,788 (of it the CPU 16,957), the MIG 3,699,
+the SD card 809, the DZ11 347, the MIG bridge 71. The block RAM holds the
 16 KB cache, the microcode (18 tiles in `vax_core`) and the 80 KB boot ROM
 (32 tiles: its address is 15 bits, and Vivado builds it 32768 deep).
 

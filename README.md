@@ -19,7 +19,7 @@
 > MHz on a simple loop (`software/bench.bin`), not comparable with DEC's
 > VUP ratings.
 > See [arty/README.md](arty/README.md); a prebuilt bitstream is in
-> [releases/](releases/arty-s7_20261128.bit).
+> [releases/](releases/arty-s7_20261129.bit).
 >
 > **The board:** the Arty S7-50, with the Pmod MicroSD (the RP07) on JD and
 > a USB-UART (the DZ11 line) on JC.

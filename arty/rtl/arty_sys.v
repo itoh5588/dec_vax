@@ -36,6 +36,10 @@
 //      sets the PC to start and continues. A wrong magic drops the frame
 //      without an answer and leaves the CPU alone.
 //
+//  Unibus devices (VAX_UNIBUS): ARTY_DZ a DZ11 (arty_dz11.v), ARTY_DEUNA a
+//  DEUNA on a W5500 (arty_deuna.v). Both on BR5; the DZ11 is nearer the
+//  adapter, so it takes the grant when both ask.
+//
 //  The console line inside the FPGA runs at CPB + 1 clocks a bit, as
 //  `CLKPERBIT in the CPU (constx/consrx). Characters for the CPU are handed
 //  over no faster than one every 200 us, as on MiSTer (consrx holds one).
@@ -88,6 +92,15 @@ module arty_sys #(
 	// DZ11 line 0 (arty_dz11.v): the second terminal
 	output       dz_txd,
 	input        dz_rxd,
+`endif
+`ifdef ARTY_DEUNA
+	// the DEUNA's W5500 (arty_deuna.v)
+	output       eth_cs_n,
+	output       eth_sclk,
+	output       eth_mosi,
+	input        eth_miso,
+	output       eth_ready,             // the W5500 is set up
+	output       eth_active,            // a frame went in or out lately
 `endif
 `ifdef ARTY_BOOTROM
 	input        no_autoboot,           // high: no boot ROM after reset
@@ -376,13 +389,26 @@ module arty_sys #(
 	wire [63:0] img_size;
 `endif
 
-`ifdef ARTY_DZ
-	// the Unibus (VAX_UNIBUS): the DZ11
+`ifdef VAX_UNIBUS
+	// the Unibus: the devices' answers put together
 	wire [17:0] ub_a;
 	wire  [1:0] ub_c;
 	wire [15:0] ub_d, ub_rd, ub_vec;
 	wire        ub_msyn, ub_ssyn, ub_intr, ub_init;
 	wire  [3:0] ub_br, ub_bg;
+	wire        dv_npr, dv_npg, dv_msyn, dv_ssyn;
+	wire [17:0] dv_a;
+	wire  [1:0] dv_c;
+	wire [15:0] dv_d, dv_rd;
+
+	wire        dz_ssyn, dz_intr, de_ssyn, de_intr;
+	wire [15:0] dz_rd, dz_vec, de_rd, de_vec;
+	wire  [3:0] dz_br, de_br;
+	assign ub_ssyn = dz_ssyn | de_ssyn;
+	assign ub_rd   = dz_ssyn ? dz_rd : de_rd;
+	assign ub_br   = dz_br | de_br;
+	assign ub_intr = dz_intr | de_intr;
+	assign ub_vec  = dz_intr ? dz_vec : de_vec;
 `endif
 
 	// the console's map shows the memory in megabytes (one for the block
@@ -472,8 +498,16 @@ module arty_sys #(
 		.img_size     (64'd0),
 `endif
 		.disk_active  ()
-`ifdef ARTY_DZ
+`ifdef VAX_UNIBUS
 		,
+		.dv_npr   (dv_npr),
+		.dv_npg   (dv_npg),
+		.dv_a     (dv_a),
+		.dv_c     (dv_c),
+		.dv_d     (dv_d),
+		.dv_msyn  (dv_msyn),
+		.dv_ssyn  (dv_ssyn),
+		.dv_rd    (dv_rd),
 		.ub_a     (ub_a),
 		.ub_c     (ub_c),
 		.ub_d     (ub_d),
@@ -496,16 +530,65 @@ module arty_sys #(
 		.ub_c    (ub_c),
 		.ub_d    (ub_d),
 		.ub_msyn (ub_msyn),
-		.ub_ssyn (ub_ssyn),
-		.ub_rd   (ub_rd),
-		.ub_br   (ub_br),
+		.ub_ssyn (dz_ssyn),
+		.ub_rd   (dz_rd),
+		.ub_br   (dz_br),
 		.ub_bg   (ub_bg),
-		.ub_intr (ub_intr),
-		.ub_vec  (ub_vec),
+		.ub_intr (dz_intr),
+		.ub_vec  (dz_vec),
 		.ub_init (ub_init),
 		.txd     (dz_txd),
 		.rxd     (dz_rxd)
 	);
+`elsif VAX_UNIBUS
+	assign dz_ssyn = 1'b0;
+	assign dz_rd   = 16'd0;
+	assign dz_br   = 4'd0;
+	assign dz_intr = 1'b0;
+	assign dz_vec  = 16'd0;
+`endif
+
+`ifdef ARTY_DEUNA
+	arty_deuna de0 (
+		.clk      (clk),
+		.rst      (rst),
+		.ub_a     (ub_a),
+		.ub_c     (ub_c),
+		.ub_d     (ub_d),
+		.ub_msyn  (ub_msyn),
+		.ub_ssyn  (de_ssyn),
+		.ub_rd    (de_rd),
+		.ub_br    (de_br),
+		.ub_bg    (ub_bg & ~dz_br),         // the DZ11 first
+		.ub_intr  (de_intr),
+		.ub_vec   (de_vec),
+		.ub_init  (ub_init),
+		.dv_npr   (dv_npr),
+		.dv_npg   (dv_npg),
+		.dv_a     (dv_a),
+		.dv_c     (dv_c),
+		.dv_d     (dv_d),
+		.dv_msyn  (dv_msyn),
+		.dv_ssyn  (dv_ssyn),
+		.dv_rd    (dv_rd),
+		.spi_cs_n (eth_cs_n),
+		.spi_sck  (eth_sclk),
+		.spi_mosi (eth_mosi),
+		.spi_miso (eth_miso),
+		.w_ready  (eth_ready),
+		.w_active (eth_active)
+	);
+`elsif VAX_UNIBUS
+	assign de_ssyn = 1'b0;
+	assign de_rd   = 16'd0;
+	assign de_br   = 4'd0;
+	assign de_intr = 1'b0;
+	assign de_vec  = 16'd0;
+	assign dv_npr  = 1'b0;
+	assign dv_a    = 18'd0;
+	assign dv_c    = 2'd0;
+	assign dv_d    = 16'd0;
+	assign dv_msyn = 1'b0;
 `endif
 
 `ifdef ARTY_SD

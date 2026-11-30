@@ -13,7 +13,12 @@
 //         RGB0 green: last download ACK   RGB0 red: last download NAK
 //         RGB1 green: SD card initialized RGB1 red: last SD transfer failed
 //         RGB1 blue: SD transfer going on
+//         RGB0 blue: (ARTY_DEUNA) W5500 set up; blinks when frames go
 //  JC1/JC2: the DZ11's line 0 (TX out, RX in): 4.3BSD's tty00
+//  Shield (ARTY_DEUNA): a WIZnet W5500 Ethernet Shield, SPI on the 2x3
+//         SPI header (IO11-IO13), chip select IO10, the shield's SD card
+//         chip select (IO4) held high. The shield's ICSP RST pin must not
+//         touch the Arty's SS (= IO10): see docs/NIC.md
 //  SW0:   on = no boot from the boot ROM after reset (4.3BSD's /boot,
 //         copied to 0 and started: power on, and 4.3BSD comes up); off
 //         = boot (arty_sys, ARTY_BOOTROM); 4.3BSD's reboot resets the
@@ -50,6 +55,14 @@ module arty_top_b (
 	output        sd_sclk,
 	output        sd_mosi,
 	input         sd_miso,
+`ifdef ARTY_DEUNA
+	// the W5500 shield
+	output        eth_cs_n,             // IO10
+	output        eth_sclk,             // IO13
+	output        eth_mosi,             // IO11
+	input         eth_miso,             // IO12
+	output        eth_sdcs_n,           // IO4: the shield's SD card, off
+`endif
 
 	// DDR3L
 	inout  [15:0] ddr3_dq,
@@ -161,6 +174,12 @@ module arty_top_b (
 	// ------------------------------------------------------------ system
 	wire halted, running, ldr_active, ldr_ok, ldr_bad, miss;
 	wire sd_initok, sd_error, sd_active;
+`ifdef ARTY_DEUNA
+	wire eth_ready, eth_active;
+	assign eth_sdcs_n = 1'b1;
+`else
+	wire eth_ready = 1'b0, eth_active = 1'b0;
+`endif
 	wire        xm_req, xm_we, xm_done, xm_busy, xm_ready, xm_rstb;
 	wire [22:0] xm_adr;
 	wire [31:0] xm_dat, xm_rdat;
@@ -183,6 +202,14 @@ module arty_top_b (
 		.no_autoboot(sw_sync[1]),
 		.rom_vms(sw1_sync[1]),
 		.reboot_req (reboot_req),
+`endif
+`ifdef ARTY_DEUNA
+		.eth_cs_n   (eth_cs_n),
+		.eth_sclk   (eth_sclk),
+		.eth_mosi   (eth_mosi),
+		.eth_miso   (eth_miso),
+		.eth_ready  (eth_ready),
+		.eth_active (eth_active),
 `endif
 `ifdef ARTY_DZ
 		.dz_txd     (jc_txd),
@@ -312,7 +339,7 @@ module arty_top_b (
 	wire dim = (blink[3:0] == 4'd0);
 	assign led0_r = ldr_bad & dim;
 	assign led0_g = ldr_ok  & dim;
-	assign led0_b = 1'b0;
+	assign led0_b = (eth_active ? blink[21] : eth_ready) & dim;
 	assign led1_r = sd_error  & dim;
 	assign led1_g = sd_initok & dim;
 	assign led1_b = sd_active & dim;

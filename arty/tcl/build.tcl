@@ -18,7 +18,7 @@ set fork {
   mister/vax_uart.v mister/vax_cache.v mister/vax_sbi.v mister/vax_uba.v
   mister/vax_mba.v mister/vax_rp07.v mister/vax_io.v mister/vax_core.v
 }
-set ours { arty_mem_mig.v arty_sdcard.v arty_dz11.v arty_sys.v arty_top_b.v }
+set ours { arty_mem_mig.v arty_sdcard.v arty_dz11.v arty_deuna.v arty_sys.v arty_top_b.v }
 
 # Vivado reads all files as one compilation unit: a `default_nettype none in
 # one file leaks into the next, and some of the fork's files use untyped
@@ -40,7 +40,7 @@ read_xdc ../../xdc/arty_s7_50_b.xdc
 
 set_param general.maxThreads 8
 synth_design -top $top -part $part -include_dirs $R \
-    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1]
+    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1 ARTY_DEUNA=1]
 write_checkpoint -force syn.dcp
 report_utilization -file syn_util.rpt
 report_utilization -hierarchical -hierarchical_depth 4 -file syn_util_h.rpt

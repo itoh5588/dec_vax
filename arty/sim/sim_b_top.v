@@ -24,6 +24,13 @@ module sim_b_top #(
 	output dz_txd,
 	input  dz_rxd
 `endif
+`ifdef ARTY_DEUNA
+	,
+	output eth_cs_n,
+	output eth_sclk,
+	output eth_mosi,
+	input  eth_miso
+`endif
 );
 
 	wire        xm_req, xm_we, xm_done, xm_busy, xm_ready, xm_rstb;
@@ -54,6 +61,14 @@ module sim_b_top #(
 `ifdef ARTY_DZ
 		.dz_txd     (dz_txd),
 		.dz_rxd     (dz_rxd),
+`endif
+`ifdef ARTY_DEUNA
+		.eth_cs_n   (eth_cs_n),
+		.eth_sclk   (eth_sclk),
+		.eth_mosi   (eth_mosi),
+		.eth_miso   (eth_miso),
+		.eth_ready  (),
+		.eth_active (),
 `endif
 		.clk        (clk),
 		.rst        (rst),

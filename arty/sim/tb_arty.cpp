@@ -175,6 +175,61 @@ static void dz_rx_step() {
 }
 #endif
 
+#ifdef ETH_MODEL
+// the DEUNA's W5500 (sim/w5500_model.h), with a host at 10.0.2.2
+// (52:55:0a:00:02:02, as SIMH's NAT) that answers ARP and ICMP echo;
+// each frame is logged to stderr
+#include "w5500_model.h"
+static W5500 eth;
+static uint8_t eth_miso;
+static const uint8_t H_MAC[6] = {0x52, 0x55, 0x0A, 0x00, 0x02, 0x02};
+static const uint8_t H_IP[4] = {10, 0, 2, 2};
+static unsigned eth_tx, eth_rx;
+
+static uint16_t csum(const uint8_t *p, size_t n) {
+	uint32_t s = 0;
+	for (size_t i = 0; i + 1 < n; i += 2) s += (p[i] << 8) | p[i + 1];
+	if (n & 1) s += p[n - 1] << 8;
+	while (s >> 16) s = (s & 0xFFFF) + (s >> 16);
+	return ~s;
+}
+
+static void eth_sent(const std::vector<uint8_t> &f) {
+	eth_tx++;
+	if (f.size() < 42) return;
+	uint16_t type = (f[12] << 8) | f[13];
+	std::vector<uint8_t> r;
+	if (type == 0x0806 && f[21] == 1 && !memcmp(&f[38], H_IP, 4)) {
+		// ARP: who has 10.0.2.2 -> the host's reply
+		r.assign(f.begin(), f.begin() + 42);
+		memcpy(&r[0], &f[6], 6); memcpy(&r[6], H_MAC, 6);
+		r[21] = 2;
+		memcpy(&r[22], H_MAC, 6); memcpy(&r[28], H_IP, 4);
+		memcpy(&r[32], &f[22], 6); memcpy(&r[38], &f[28], 4);
+		fprintf(stderr, "\n[eth: ARP who-has 10.0.2.2 from %d.%d.%d.%d: answered]\n", f[28], f[29], f[30], f[31]);
+	} else if (type == 0x0800 && f[23] == 1 && !memcmp(&f[30], H_IP, 4)) {
+		size_t ihl = (f[14] & 15) * 4, tot = (f[16] << 8) | f[17];
+		if (f[14 + ihl] == 8 && 14 + tot <= f.size()) {
+			// ICMP echo request -> reply
+			r.assign(f.begin(), f.begin() + 14 + tot);
+			memcpy(&r[0], &f[6], 6); memcpy(&r[6], H_MAC, 6);
+			memcpy(&r[26], &f[30], 4); memcpy(&r[30], &f[26], 4);
+			r[14 + ihl] = 0;
+			r[14 + ihl + 2] = r[14 + ihl + 3] = 0;
+			uint16_t c = csum(&r[14 + ihl], tot - ihl);
+			r[14 + ihl + 2] = c >> 8; r[14 + ihl + 3] = c;
+			fprintf(stderr, "\n[eth: ICMP echo to 10.0.2.2 from %d.%d.%d.%d: answered]\n", f[26], f[27], f[28], f[29]);
+		}
+	}
+	if (r.empty())
+		fprintf(stderr, "\n[eth: frame out, type %04x, %zu bytes]\n", type, f.size());
+	else {
+		eth.inject(r);
+		eth_rx++;
+	}
+}
+#endif
+
 #ifdef TWO_CLOCKS
 // track B: the core's clock (40 MHz) and the MIG's ui_clk (83.3 MHz, on
 // purpose not a multiple of it), edge by edge in time (picoseconds)
@@ -200,6 +255,10 @@ static void tick() {
 	host_rx_step();
 #ifdef DZ_LINE
 	dz_rx_step();
+#endif
+#ifdef ETH_MODEL
+	eth.tick(tb->eth_cs_n, tb->eth_sclk, tb->eth_mosi, eth_miso);
+	tb->eth_miso = eth_miso;
 #endif
 }
 
@@ -259,6 +318,9 @@ int main(int argc, char **argv) {
 	tb->uart_rxd = 1;
 #ifdef DZ_LINE
 	tb->dz_rxd = 1;
+#endif
+#ifdef ETH_MODEL
+	eth.on_send = eth_sent;
 #endif
 	tb->clk = 0; tb->rst = 1;
 	for (int i = 0; i < 20; i++) tick();
@@ -335,6 +397,9 @@ int main(int argc, char **argv) {
 out:
 #ifdef SD_MODEL
 	printf("\nSD blocks read %u, written %u\n", sd_reads, sd_writes);
+#endif
+#ifdef ETH_MODEL
+	printf("\nEthernet frames out %u, answers in %u\n", eth_tx, eth_rx);
 #endif
 	printf("\n%s\nACK %d NAK %d\nCPU %s\nCLOCKS %llu\n", halted_end ? "HALTED" : "TIMEOUT",
 	       acks, naks, tb->cpu_running ? "running" : tb->cpu_halted ? "halted" : "reset",

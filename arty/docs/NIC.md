@@ -1,7 +1,7 @@
 # Ethernet for the Arty S7 port: a DEUNA on a W5500
 
-Status, 2026-12-01: `rtl/arty_deuna.v` passes its unit bench (`make
-deunatb`); not yet in the system, no shield yet. The board has no Ethernet;
+Status, 2026-12-01: `rtl/arty_deuna.v` is in the system (`ARTY_DEUNA`);
+4.3BSD pings through it in the full-system simulation; no shield yet. The board has no Ethernet;
 this plan adds one through a WIZnet W5500 on an Arduino shield, and shows
 it to the VAX as a Unibus **DEUNA** (DEC's Unibus Ethernet adapter), so
 the systems' own drivers work unchanged:
@@ -119,8 +119,20 @@ VAX's TCP/IP stack will be the limit (a real DEUNA rarely passed
    CRC, padding, a frame chained over three buffers).
 3. Done: out-of-context synthesis (`make deunaooc`): 1,574 LUTs, 1,033
    registers, 1 block RAM; +16.9 ns of slack at 40 MHz.
-4. Full-system bench (`simb`): 4.3BSD GENERIC finds `de0`; the W5500 model
-   answers ARP and ICMP echo, so `ping` works in simulation.
+4. Done: in the system (`arty_sys.v`, `ARTY_DEUNA`; the shield's pins in
+   `arty_top_b.v` and the XDC; LD0 shows the W5500 found, blinking with
+   traffic). The full-system bench (`simb`) has the W5500 model and a host
+   at 10.0.2.2 that answers ARP and ICMP echo. 4.3BSD GENERIC finds
+   `de0`, reads its address, and `ping 10.0.2.2` gets 3 of 3 replies.
+   Bitstream (before the UBA fix below): 30,611 LUTs (93.9%), 51 block
+   RAMs, WNS +1.344 ns.
+
+   This found a deadlock in the UBA (`rtl/mister/vax_uba.v`): reading a
+   BRRVR waited for the Unibus to be free, but the microsequencer served a
+   device's DMA cycles only when idle, so a vector read during a DMA burst
+   hung until the SBI timed out (machine check, mbox error). Now a DMA
+   cycle that comes while the vector read waits is served first, and the
+   read starts again. The DZ11 does no DMA, so this did not show before.
 5. On the board, when the shield is here: W5500 register reads first,
    then 4.3BSD `ping` and `telnet` on the LAN.
 6. VMS: XEA0 up; DECnet if a license key can be had.
@@ -131,4 +143,4 @@ VAX's TCP/IP stack will be the limit (a real DEUNA rarely passed
   would have to make room.
 - The W5500's MACRAW framing (2-byte length header, CRC stripped) is from
   WIZnet's library, not the datasheet; to be checked on the board.
-- Timing at higher utilization (WNS is +1.24 ns now).
+- Timing at higher utilization (WNS +1.344 ns with the NIC).

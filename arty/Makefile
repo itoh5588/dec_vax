@@ -30,7 +30,7 @@ RVAX   = div.v ucode.v intrpt.v intclk.v constx.v consrx.v console.v mmu.v \
 MISTER = vax_uart.v vax_cache.v vax_sbi.v vax_uba.v vax_mba.v vax_rp07.v \
          vax_io.v vax_core.v
 CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))
-OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v
+OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v rtl/arty_deuna.v
 SDSPI  = rtl/sdspi/slvtypes.vhd rtl/sdspi/sdspi_phy.vhd rtl/sdspi/sdspi_ctl.vhd
 
 .PHONY: disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
@@ -112,13 +112,13 @@ endif
 
 simb: $(SIMB_DIR)/Vsim_b_top
 
-$(SIMB_DIR)/Vsim_b_top: $(SIMB_SRC) sim/tb_arty.cpp $(SIMB_DEP)
+$(SIMB_DIR)/Vsim_b_top: $(SIMB_SRC) sim/tb_arty.cpp sim/w5500_model.h $(SIMB_DEP)
 	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-TIMESCALEMOD \
 	  -DMISTER -DCLKPERBIT=16 -DCACHEIDX=10 -DCLK_MHZ=$(CLK_MHZ) -DVAX_EXT_MEM \
-	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ $(SIMB_ROM) $(SIM_DEFS) \
+	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ -DARTY_DEUNA $(SIMB_ROM) $(SIM_DEFS) \
 	  -GCLK_HZ=$(CLK_MHZ)000000 -GUART_CLKS=$(SIM_UART_CLKS) \
 	  -I$(R) --top-module sim_b_top -Mdir $(SIMB_DIR) $(SIMB_SRC) $(CURDIR)/sim/tb_arty.cpp \
-	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
+	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DETH_MODEL -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
 	  -o Vsim_b_top
 
 # from build/ (rtl -> the core's rtl/, for the microcode); no download:
@@ -135,7 +135,7 @@ simboot: build/simb/Vsim_b_top $(DISK)
 deunatb: build/deuna/Vdeuna
 	build/deuna/Vdeuna
 
-build/deuna/Vdeuna: rtl/arty_deuna.v sim/deuna_tb.cpp
+build/deuna/Vdeuna: rtl/arty_deuna.v sim/deuna_tb.cpp sim/w5500_model.h
 	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH \
 	  --top-module arty_deuna -Mdir build/deuna rtl/arty_deuna.v \
 	  $(CURDIR)/sim/deuna_tb.cpp -CFLAGS "-O1 -w" -o Vdeuna

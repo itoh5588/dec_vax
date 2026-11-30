@@ -436,6 +436,7 @@ card is written once at the end.
 | Console | the board's USB UART, 115200 8N1 |
 | Terminal | DZ11 line 0 (`tty00`) on Pmod **JC**: JC1 TX out, JC2 RX in, JC5 GND, 3.3 V. 9600, 7 bits, even parity |
 | Boot ROM | 4.3BSD's `/boot` (32 KB), loaded at 0 after reset |
+| Ethernet | planned: a DEUNA on a W5500 shield, see [docs/NIC.md](docs/NIC.md) |
 
 The core's changes for this board are each behind a define, so the MiSTer
 build is the same as before: `CLK_MHZ` (interval clock), `MEMKB` (memory
@@ -638,6 +639,7 @@ change the range in `sim/sim_b_top.v`).
 | `tools/` | `vaxcon.py` (console scripts), `mkvxld.py` (download frames), `mkbootrom.py`, `concast.py` (console recording), `mkvmsboot.py` (VMB boot frames), `vmscast.py` (VMS boot and recording) |
 | `43bsd/` | the 4.3BSD install: `make43.sh`, `mktap.py`, SIMH scripts; `ARTY`, a kernel configuration for the board |
 | `vms/` | the VAX/VMS V4.6 install: `mkvms46.py` (SIMH on a pty), `stabackit.py` (standalone BACKUP from the tape) |
+| `docs/NIC.md` | the Ethernet plan: a DEUNA on a W5500 shield |
 
 4.3BSD itself is not in this repository; `make disk` fetches it from
 [TUHS](https://www.tuhs.org/Archive/Distributions/UCB/4BSD/4.3BSD/) (the

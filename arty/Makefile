@@ -33,7 +33,7 @@ CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))
 OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v
 SDSPI  = rtl/sdspi/slvtypes.vhd rtl/sdspi/sdspi_phy.vhd rtl/sdspi/sdspi_ctl.vhd
 
-.PHONY: disk bootrom mig bit program flash simb simboot vms46 clean
+.PHONY: disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
 
 # ---------------------------------------------------------------- 4.3BSD
 disk: $(DISK)
@@ -130,5 +130,21 @@ simboot: build/simb/Vsim_b_top $(DISK)
 	ln -sfn ../$(R) build/rtl
 	-cd build && SDIMG=$(abspath $(DISK)) simb/Vsim_b_top - $(SIMCLOCKS)
 
+# the DEUNA alone: a unit bench (Unibus memory and W5500 models in C++),
+# and an out-of-context synthesis for its size
+deunatb: build/deuna/Vdeuna
+	build/deuna/Vdeuna
+
+build/deuna/Vdeuna: rtl/arty_deuna.v sim/deuna_tb.cpp
+	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH \
+	  --top-module arty_deuna -Mdir build/deuna rtl/arty_deuna.v \
+	  $(CURDIR)/sim/deuna_tb.cpp -CFLAGS "-O1 -w" -o Vdeuna
+
+deunaooc: rtl/arty_deuna.v tcl/deuna_ooc.tcl
+	mkdir -p build/deuna_ooc
+	cd build/deuna_ooc && . $(VIVADO_SETTINGS) && \
+	  vivado -mode batch -nojournal -log ooc.log -source ../../tcl/deuna_ooc.tcl
+	grep -E '^\| (Slice LUTs|Slice Registers|Block RAM Tile)' build/deuna_ooc/util.rpt
+
 clean:
-	rm -rf build/simb build/vivado build/bootrom.hex
+	rm -rf build/simb build/vivado build/bootrom.hex build/deuna build/deuna_ooc

@@ -1,6 +1,7 @@
 # Ethernet for the Arty S7 port: a DEUNA on a W5500
 
-Status: design, 2026-12-01. Nothing built yet. The board has no Ethernet;
+Status, 2026-12-01: `rtl/arty_deuna.v` passes its unit bench (`make
+deunatb`); not yet in the system, no shield yet. The board has no Ethernet;
 this plan adds one through a WIZnet W5500 on an Arduino shield, and shows
 it to the VAX as a Unibus **DEUNA** (DEC's Unibus Ethernet adapter), so
 the systems' own drivers work unchanged:
@@ -109,11 +110,15 @@ VAX's TCP/IP stack will be the limit (a real DEUNA rarely passed
 
 ## Steps
 
-1. `vax_core`: `dv_*` out under `VAX_UNIBUS`.
-2. `arty_deuna.v` with a unit bench: Verilator, a C++ model of Unibus
-   memory and of the W5500's SPI side, a script that drives the registers
-   the way `if_de.c` does; frames in and out.
-3. Out-of-context synthesis: LUT count.
+1. Done: `vax_core` brings `dv_*` out under `VAX_UNIBUS`.
+2. Done: `arty_deuna.v` and `sim/deuna_tb.cpp` (`make deunatb`): C++
+   models of Unibus memory and of the W5500 (registers, socket 0 MACRAW,
+   SEND, RECV); the test drives the registers as `if_de.c` does. It
+   checks transmit (padding, our source address, MTCH, a frame in three
+   buffers) and receive (for us, broadcast, not for us, multicast, the
+   CRC, padding, a frame chained over three buffers).
+3. Done: out-of-context synthesis (`make deunaooc`): 1,574 LUTs, 1,033
+   registers, 1 block RAM; +16.9 ns of slack at 40 MHz.
 4. Full-system bench (`simb`): 4.3BSD GENERIC finds `de0`; the W5500 model
    answers ARP and ICMP echo, so `ping` works in simulation.
 5. On the board, when the shield is here: W5500 register reads first,

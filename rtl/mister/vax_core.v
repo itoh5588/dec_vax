@@ -105,8 +105,8 @@ module vax_core #(
 	input             img_readonly,
 	input      [63:0] img_size,
 `ifdef VAX_UNIBUS
-	// the Unibus outside (VAX_UNIBUS): device registers and interrupts
-	// (see vax_uba.v); no DMA master there
+	// the Unibus outside (VAX_UNIBUS): device registers, interrupts and
+	// a device as DMA master after an NPR (see vax_uba.v)
 	output     [17:0] ub_a,
 	output      [1:0] ub_c,
 	output     [15:0] ub_d,
@@ -118,6 +118,14 @@ module vax_core #(
 	input             ub_intr,
 	input      [15:0] ub_vec,
 	output            ub_init,
+	input             dv_npr,
+	output            dv_npg,
+	input      [17:0] dv_a,
+	input       [1:0] dv_c,
+	input      [15:0] dv_d,
+	input             dv_msyn,
+	output            dv_ssyn,
+	output     [15:0] dv_rd,
 `endif
 	output            disk_active
 );
@@ -326,6 +334,16 @@ module vax_core #(
 		.ub_ssyn  (1'b0),
 		.ub_rd    (16'd0),
 `endif
+`ifdef VAX_UNIBUS
+		.dv_npr   (dv_npr),
+		.dv_npg   (dv_npg),
+		.dv_a     (dv_a),
+		.dv_c     (dv_c),
+		.dv_d     (dv_d),
+		.dv_msyn  (dv_msyn),
+		.dv_ssyn  (dv_ssyn),
+		.dv_rd    (dv_rd),
+`else
 		.dv_npr   (1'b0),
 		.dv_npg   (),
 		.dv_a     (18'd0),
@@ -334,6 +352,7 @@ module vax_core #(
 		.dv_msyn  (1'b0),
 		.dv_ssyn  (),
 		.dv_rd    (),
+`endif
 `ifdef VAX_UNIBUS
 		.ub_br    (ub_br),
 		.ub_bg    (ub_bg),

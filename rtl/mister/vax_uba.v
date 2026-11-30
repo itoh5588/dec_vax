@@ -975,6 +975,11 @@ module vax_uba #(
 			U_BRV1: if (tick) begin
 				if (!ub_br[sb_la[1:0]] || !bus_ok) begin
 					us <= U_ANS;             // passive release: 0
+				end else if (dma_att) begin
+					// a device doing DMA has the bus: serve its
+					// cycle, then fetch the vector again
+					sb_pend <= 1'b1;
+					us <= U_IDLE;
 				end else if (bown == B_FREE && ms != M_ARB) begin
 					bown <= B_INT;
 					ub_bg[sb_la[1:0]] <= 1'b1;

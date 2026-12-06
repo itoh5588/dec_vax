@@ -138,8 +138,26 @@ module arty_top_b (
 		rst_cnt  = 16'd0;
 		rst      = 1'b1;
 	end
+	// ck_rst counts only when it stays low for 1 ms: with the W5500
+	// shield on, the line picks up short glitches when the W5500 works
+	// (2026-12-06: a reset every 4.3 ms); a button press is far longer
+	reg [1:0]  ckr_s;
+	reg [15:0] ckr_cnt;
+	reg        ckr_rst;
+	initial begin ckr_s = 2'b11; ckr_cnt = 16'd0; ckr_rst = 1'b0; end
 	always @(posedge clk) begin
-		rst_sync <= {rst_sync[1:0], ~ck_rst | ~locked | reboot_req};
+		ckr_s <= {ckr_s[0], ck_rst};
+		if (ckr_s[1]) begin
+			ckr_cnt <= 16'd0;
+			ckr_rst <= 1'b0;
+		end else if (ckr_cnt != 16'd40000)
+			ckr_cnt <= ckr_cnt + 16'd1;
+		else
+			ckr_rst <= 1'b1;
+	end
+
+	always @(posedge clk) begin
+		rst_sync <= {rst_sync[1:0], ckr_rst | ~locked | reboot_req};
 		if (rst_sync[2]) begin
 			rst_cnt <= 16'd0;
 			rst     <= 1'b1;

@@ -92,7 +92,7 @@ module arty_deuna #(
 	// W5500 blocks (BSB) and registers
 	localparam [4:0] B_COM = 5'b00000, B_S0 = 5'b00001, B_TX = 5'b00010,
 	                 B_RX = 5'b00011;
-	localparam [15:0] W_MR = 16'h0000, S_MR = 16'h0000, S_CR = 16'h0001,
+	localparam [15:0] W_MR = 16'h0000, W_PHY = 16'h002E, S_MR = 16'h0000, S_CR = 16'h0001,
 	                  S_IR = 16'h0002, S_SR = 16'h0003, S_BUFSZ = 16'h001E,
 	                  S_TXWR = 16'h0024, S_RXRSR = 16'h0026, S_RXRD = 16'h0028;
 
@@ -530,7 +530,8 @@ module arty_deuna #(
 		S_RX8   = 7'd72, S_RX9   = 7'd73, S_RXA   = 7'd74, S_RXB  = 7'd75,
 		S_RXC   = 7'd76, S_RXD   = 7'd77, S_RXE   = 7'd78, S_RXF  = 7'd79,
 		S_RXG   = 7'd80, S_RXH   = 7'd81, S_RXI   = 7'd82, S_RXJ  = 7'd83,
-		S_WIV   = 7'd84, S_WIW   = 7'd85, S_WIX   = 7'd86;
+		S_WIV   = 7'd84, S_WIW   = 7'd85, S_WIX   = 7'd86, S_PHA  = 7'd87,
+		S_PHB   = 7'd88, S_PHC   = 7'd89;
 
 	reg  [9:0] w_wait;                   // setup retry: 1.6 ms units
 	initial w_wait = 10'd0;
@@ -660,8 +661,21 @@ module arty_deuna #(
 			lcnt <= lcnt + 16'd1;
 			st <= S_WIV;
 		end
-		S_WIX: if (lcnt == 16'd40000) begin lk <= 4'd7; st <= S_WI2; end
+		S_WIX: if (lcnt == 16'd40000) st <= S_PHA;
 		       else lcnt <= lcnt + 16'd1;
+		// the PHY: 10BASE-T half duplex, no auto-negotiation (PHYCFGR
+		// OPMD 1, OPMDC 000), taken at a PHY reset (RST low 1 ms). With
+		// auto-negotiation this shield never got a link (2026-12-06:
+		// PHYCFGR BAh, LNK 0; the switch saw nothing); forced 10 Mb/s
+		// links (C1h). The DEUNA is a 10 Mb/s device anyway.
+		S_PHA: begin
+			lcnt <= 16'd0;
+			spi(W_PHY, B_COM, 1'b1, 11'd1, 16'h0040, 1'b0, 12'd0, S_PHB);
+		end
+		S_PHB: if (lcnt == 16'd40000)
+		           spi(W_PHY, B_COM, 1'b1, 11'd1, 16'h00C0, 1'b0, 12'd0, S_PHC);
+		       else lcnt <= lcnt + 16'd1;
+		S_PHC: begin lk <= 4'd7; st <= S_WI2; end
 		// sockets 7..1 no buffers, socket 0 16 KB each way
 		S_WI2: spi(S_BUFSZ, {lk[2:0], 2'b01}, 1'b1, 11'd2,
 		           (lk == 4'd0) ? 16'h1010 : 16'h0000, 1'b0, 12'd0, S_WI3);

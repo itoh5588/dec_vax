@@ -25,6 +25,9 @@ struct W5500 {
 	uint8_t in = 0, out = 0;
 	uint16_t addr = 0;
 	uint8_t ctl = 0;
+	// after MR.RST the chip stays in reset for a while (the board's took
+	// over 1 ms): MR reads 80h and writes are lost; counted in bytes here
+	int resetting = 0;
 	std::vector<std::vector<uint8_t>> sent;
 	std::function<void(const std::vector<uint8_t> &)> on_send;
 	uint16_t g16(int s, int r) { return (sreg[s][r] << 8) | sreg[s][r + 1]; }
@@ -36,6 +39,7 @@ struct W5500 {
 	}
 	uint8_t rd(uint16_t a, uint8_t c) {
 		int bsb = c >> 3;
+		if (resetting > 0) { resetting--; return (bsb == 0 && a == 0) ? 0x80 : (bsb == 0 && a == 0x39) ? 0x04 : 0; }
 		if (bsb == 0) return a < 0x40 ? com[a] : 0;
 		int s = (bsb - 1) >> 2, k = (bsb - 1) & 3;
 		if (k == 0) {
@@ -55,9 +59,11 @@ struct W5500 {
 	}
 	void wr(uint16_t a, uint8_t c, uint8_t v) {
 		int bsb = c >> 3;
+		if (resetting > 0) { resetting--; return; }
 		if (bsb == 0) {
 			if (a == 0 && (v & 0x80)) { memset(sreg, 0, sizeof sreg);
-				for (int s = 0; s < 8; s++) { sreg[s][0x1E] = 2; sreg[s][0x1F] = 2; } return; }
+				for (int s = 0; s < 8; s++) { sreg[s][0x1E] = 2; sreg[s][0x1F] = 2; }
+				resetting = 64; return; }
 			if (a < 0x40) com[a] = v;
 			return;
 		}

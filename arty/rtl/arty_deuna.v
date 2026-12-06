@@ -529,7 +529,11 @@ module arty_deuna #(
 		S_RX4   = 7'd68, S_RX5   = 7'd69, S_RX6   = 7'd70, S_RX7  = 7'd71,
 		S_RX8   = 7'd72, S_RX9   = 7'd73, S_RXA   = 7'd74, S_RXB  = 7'd75,
 		S_RXC   = 7'd76, S_RXD   = 7'd77, S_RXE   = 7'd78, S_RXF  = 7'd79,
-		S_RXG   = 7'd80, S_RXH   = 7'd81, S_RXI   = 7'd82, S_RXJ  = 7'd83;
+		S_RXG   = 7'd80, S_RXH   = 7'd81, S_RXI   = 7'd82, S_RXJ  = 7'd83,
+		S_WIV   = 7'd84, S_WIW   = 7'd85, S_WIX   = 7'd86;
+
+	reg  [9:0] w_wait;                   // setup retry: 1.6 ms units
+	initial w_wait = 10'd0;
 
 	task dma;
 		input  [1:0] c;
@@ -612,6 +616,7 @@ module arty_deuna #(
 			lcnt <= 16'd0;
 			if (rst) begin
 				w_ok <= 1'b0;
+				w_wait <= 10'd0;
 				act_t <= 22'd0;
 			end
 		end else case (st)
@@ -625,7 +630,10 @@ module arty_deuna #(
 			if (cmd_req)
 				st <= S_CMD;
 			else if (!w_ok) begin
-				if (w_tmr == 16'hFFFF) st <= S_WI0;   // 1.6 ms, then setup
+				if (w_tmr == 16'hFFFF) begin          // 1.6 ms, then setup
+					if (w_wait == 10'd0) st <= S_WI0;
+					else w_wait <= w_wait - 10'd1;
+				end
 			end else if (state == ST_RUN && tx_pend)
 				st <= S_TX0;
 			else if (state == ST_RUN && w_tmr[9:0] == 10'd0)
@@ -637,8 +645,23 @@ module arty_deuna #(
 			lcnt <= 16'd0;
 			spi(W_MR, B_COM, 1'b1, 11'd1, 16'h0080, 1'b0, 12'd0, S_WI1);   // reset
 		end
-		S_WI1: if (lcnt == 16'd40000) begin lk <= 4'd7; st <= S_WI2; end
+		S_WI1: if (lcnt == 16'd40000) begin lcnt <= 16'd0; st <= S_WIV; end
 		       else lcnt <= lcnt + 16'd1;    // 1 ms
+		// MR.RST reads 1 until the W5500's reset is over: wait for 0
+		// (up to ~0.5 s), then 1 ms more before the setup writes
+		S_WIV: spi(W_MR, B_COM, 1'b0, 11'd1, 16'd0, 1'b0, 12'd0, S_WIW);
+		S_WIW: if (!sp_rdat[7]) begin
+			lcnt <= 16'd0;
+			st <= S_WIX;
+		end else if (lcnt == 16'd50000) begin
+			w_wait <= 10'd600;
+			st <= S_IDLE;
+		end else begin
+			lcnt <= lcnt + 16'd1;
+			st <= S_WIV;
+		end
+		S_WIX: if (lcnt == 16'd40000) begin lk <= 4'd7; st <= S_WI2; end
+		       else lcnt <= lcnt + 16'd1;
 		// sockets 7..1 no buffers, socket 0 16 KB each way
 		S_WI2: spi(S_BUFSZ, {lk[2:0], 2'b01}, 1'b1, 11'd2,
 		           (lk == 4'd0) ? 16'h1010 : 16'h0000, 1'b0, 12'd0, S_WI3);
@@ -652,8 +675,10 @@ module arty_deuna #(
 			if (sp_rdat[7:0] == 8'h42) begin   // SOCK_MACRAW
 				w_ok <= 1'b1;
 				st <= S_IDLE;
-			end else if (lcnt == 16'd100)
+			end else if (lcnt == 16'd100) begin
+				w_wait <= 10'd600;           // ~1 s
 				st <= S_IDLE;                // no W5500: again later
+			end
 			else
 				st <= S_WI7;
 		end

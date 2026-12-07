@@ -1,7 +1,11 @@
 # Ethernet for the Arty S7 port: a DEUNA on a W5500
 
-Status, 2026-12-01: `rtl/arty_deuna.v` is in the system (`ARTY_DEUNA`);
-4.3BSD pings through it in the full-system simulation; no shield yet. The board has no Ethernet;
+Status, 2026-12-06: works on the board. From a PC on the LAN, `telnet`
+to 4.3BSD on the Arty logs in, and bulk output (`man ls`, `/etc/termcap`
+five times, 718 KB) comes through at about 15 KB/s. The link runs at
+10BASE-T half duplex (see "On the board" below). VMS not tried yet.
+
+The board has no Ethernet;
 this plan adds one through a WIZnet W5500 on an Arduino shield, and shows
 it to the VAX as a Unibus **DEUNA** (DEC's Unibus Ethernet adapter), so
 the systems' own drivers work unchanged:
@@ -37,11 +41,89 @@ which on the Arty is CK_RST and the RESET button. So:
 
 - Insulate the ICSP RST pin (tape over the Arty SPI header's SS pin), or
   move the shield's chip select to D9 (R33 off, R32 0 Ω).
-- The W5500 is then reset with the board's RESET button, and the NIC
-  resets it in software (`MR.RST`).
+- The NIC resets the W5500 in software (`MR.RST`).
+
+The board showed a second conflict, on the power header; see "On the
+board".
 
 Pmod JA and JB stay free. The inner shield rows (IO26-IO41) share pins
 with Pmod JC and JD and are not used.
+
+## On the board
+
+The shield in hand is marked "W5500 ETHERNET SHIELD V1.1". Its level
+buffers (U3-U8) are not fitted and are bypassed by 0 Ω resistors, so the
+W5500 drives the 3.3 V pins directly.
+
+**RESET on the power header.** The shield's RST net (the W5500's RSTn)
+goes to the power header's RESET pin, which on the Arty is CK_RST, a
+3.3 V FPGA input. Measured: about 5 V between the shield's RST and GND.
+What was done:
+
+1. Kapton tape over the RST hole of the Arty's power header (J8, front
+   row, 3rd hole from the left, silkscreen RST), and over the ICSP RST
+   pin as above. With power off, check that the shield's RST does not
+   connect to any leg of the Arty's RESET button.
+2. The shield's RST net then floats (about 2.4 V measured), and the
+   W5500 stays half in reset: VERSIONR reads 04, but register writes are
+   lost (S0_SR stays 00). **Tie the shield's power-header hole 3 (RESET)
+   to hole 4 (3.3V) with a jumper wire.** Do not press the shield's own
+   RESET button (S1) after that: it would short 3.3 V to ground.
+3. Even taped, CK_RST picked up short glitches each time the W5500 was
+   set up, and the system reset again and again (the console showed
+   `>00000000` endlessly). `arty_top_b.v` now takes CK_RST as a reset
+   only when it stays low for 1 ms; the RESET button still works.
+
+Later, the shield's RST could be driven from a free FPGA pin instead of
+the jumper, which would give a hardware reset of the W5500.
+
+**Link.** At power-on defaults (auto-negotiation, all modes) the PHY never
+links: PHYCFGR reads BAh (LNK 0) every time, and the switch port stays
+dark; a Raspberry Pi on the same cable and port links. Forced to
+10BASE-T half duplex (PHYCFGR 40h, 1 ms, then C0h) it links at once
+(PHYCFGR C1h). The NIC now does this after `MR.RST`. A DEUNA is a
+10 Mbit/s device, so nothing is lost, but why 100 Mbit/s does not link
+is still open. The shield's RJ45 LEDs also behave oddly at 10 Mbit/s
+(green on steady, orange blinking with traffic); the next step is to
+compare the shield with WIZnet's Rev 1.1 schematic (RJ45 part, LED
+wiring, magnetics).
+
+**W5500 reset time.** After `MR.RST` the W5500 ignores writes for a while.
+The NIC reads MR until the RST bit clears (up to about 0.5 s), waits
+1 ms more, then writes the setup. If the setup fails it tries again
+after about 1 s (it was every 1.6 ms, which made 4.3BSD's `/etc/rc` very
+slow when no shield was fitted). The W5500 model in `sim/w5500_model.h`
+now models the reset time; the old sequence fails against it.
+
+**Using it with 4.3BSD.** The ARTY kernel has `de0`. The network image
+sets, in `/etc/rc.local`:
+
+    ifconfig de0 inet arty netmask 255.255.255.0 up
+
+with `arty` in `/etc/hosts` (an address on the local LAN; no default
+route, so LAN only), `/dev/ptyp*` and `/dev/ttyp*` made with
+`MAKEDEV pty0`, and a user `guest`. Then, from the PC:
+
+    telnet <address>
+
+root cannot log in over telnet (ttyp is not secure): log in as a user
+and `su`. LD0 lights when the W5500 is set up and blinks with traffic.
+
+**Reading the DEUNA from 4.3BSD.** `/dev/kmem` cannot read the Unibus I/O
+page; `/dev/kUmem` can (16-bit reads and writes, root only). The CSR
+address is `deinfo[0]->ui_addr`, at offset 16 in `struct uba_device`.
+Find `_deinfo` with `nm /vmunix | grep deinfo`, then, for example:
+
+    long rl(f,a)long a;{long v=0;lseek(f,a,0);read(f,&v,4);return v;}
+    main(){int f=open("/dev/kmem",0),g=open("/dev/kUmem",0),k;
+      unsigned short w;long ui=rl(f,DEINFO),ad=rl(f,ui+16);
+      for(k=0;k<8;k+=2){lseek(g,ad+k,0);w=0;read(g,&w,2);
+        printf("PCSR%d %06o\n",k/2,w);}}
+
+(`DEINFO` is the address `nm` gives.) On the board this read PCSR0 =
+000110 (INTE, last command PDMD) and PCSR1 = 3 (RUN) while sending. The
+console monitor's `P` command is not reliable for this: reads of Unibus
+registers there return stale values (an open core issue).
 
 ## What the drivers use
 
@@ -133,14 +215,24 @@ VAX's TCP/IP stack will be the limit (a real DEUNA rarely passed
    hung until the SBI timed out (machine check, mbox error). Now a DMA
    cycle that comes while the vector read waits is served first, and the
    read starts again. The DZ11 does no DMA, so this did not show before.
-5. On the board, when the shield is here: W5500 register reads first,
-   then 4.3BSD `ping` and `telnet` on the LAN.
+5. Done, 2026-12-06: on the board, 4.3BSD `ping` and `telnet` on the LAN
+   (see "On the board"). Bulk output then found a second UBA problem:
+   4.3BSD panicked with a machine check (mbox error, MEAR 20006034 =
+   BRRVR5, the DEUNA's vector read; SBI timeout). The DEUNA sends a frame
+   as about 760 DMA cycles in back-to-back bursts of 16, and the fix above
+   let every new burst go before the waiting vector read, past the SBI's
+   102.4 us timeout. Now, once a vector read has given way to a DMA cycle
+   (`brv_wait`), no new NPR grant is given until the read is done.
+   tests/mmu 75/75 and `make deunatb` pass; on the board, 718 KB over
+   telnet with no machine check. Bitstream: LUT 94.3%, Slice 100%,
+   WNS +1.202 ns; it is in the flash.
 6. VMS: XEA0 up; DECnet if a license key can be had.
 
 ## Risks
 
-- LUTs: 89% now; if the NIC does not fit, parts the systems do not use
-  would have to make room.
+- Space: with the NIC, LUTs are at 94.3% and slices at 100%; there was no
+  room even for debug logic. Anything new needs room made first.
 - The W5500's MACRAW framing (2-byte length header, CRC stripped) is from
-  WIZnet's library, not the datasheet; to be checked on the board.
-- Timing at higher utilization (WNS +1.344 ns with the NIC).
+  WIZnet's library, not the datasheet; it works on the board.
+- Timing: WNS +1.202 ns at 40 MHz.
+- 100BASE-TX does not link with this shield (open, see above).

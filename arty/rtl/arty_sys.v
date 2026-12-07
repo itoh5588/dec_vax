@@ -37,8 +37,9 @@
 //      without an answer and leaves the CPU alone.
 //
 //  Unibus devices (VAX_UNIBUS): ARTY_DZ a DZ11 (arty_dz11.v), ARTY_DEUNA a
-//  DEUNA on a W5500 (arty_deuna.v). Both on BR5; the DZ11 is nearer the
-//  adapter, so it takes the grant when both ask.
+//  DEUNA on a W5500 (arty_deuna.v), or ARTY_WZ the W5500 as itself
+//  (arty_wz.v, for 4.3BSD's if_wz.c; docs/WZ.md). All on BR5; the DZ11 is
+//  nearer the adapter, so it takes the grant when both ask.
 //
 //  The console line inside the FPGA runs at CPB + 1 clocks a bit, as
 //  `CLKPERBIT in the CPU (constx/consrx). Characters for the CPU are handed
@@ -55,6 +56,14 @@
 
 `ifndef ARTY_MEM_KB
 `define ARTY_MEM_KB 256
+`endif
+
+// the W5500 shield's pins, for either Ethernet device
+`ifdef ARTY_DEUNA
+`define ARTY_ETH
+`endif
+`ifdef ARTY_WZ
+`define ARTY_ETH
 `endif
 
 module arty_sys #(
@@ -93,14 +102,17 @@ module arty_sys #(
 	output       dz_txd,
 	input        dz_rxd,
 `endif
-`ifdef ARTY_DEUNA
-	// the DEUNA's W5500 (arty_deuna.v)
+`ifdef ARTY_ETH
+	// the W5500 (arty_deuna.v or arty_wz.v)
 	output       eth_cs_n,
 	output       eth_sclk,
 	output       eth_mosi,
 	input        eth_miso,
-	output       eth_ready,             // the W5500 is set up
+	output       eth_ready,             // the W5500 is set up (WZ: IE on)
 	output       eth_active,            // a frame went in or out lately
+`endif
+`ifdef ARTY_WZ
+	input        eth_int_n,             // the W5500's INTn
 `endif
 `ifdef ARTY_BOOTROM
 	input        no_autoboot,           // high: no boot ROM after reset
@@ -578,6 +590,35 @@ module arty_sys #(
 		.w_ready  (eth_ready),
 		.w_active (eth_active)
 	);
+`elsif ARTY_WZ
+	arty_wz wz0 (
+		.clk       (clk),
+		.rst       (rst),
+		.ub_a      (ub_a),
+		.ub_c      (ub_c),
+		.ub_d      (ub_d),
+		.ub_msyn   (ub_msyn),
+		.ub_ssyn   (de_ssyn),
+		.ub_rd     (de_rd),
+		.ub_br     (de_br),
+		.ub_bg     (ub_bg & ~dz_br),        // the DZ11 first
+		.ub_intr   (de_intr),
+		.ub_vec    (de_vec),
+		.ub_init   (ub_init),
+		.spi_cs_n  (eth_cs_n),
+		.spi_sck   (eth_sclk),
+		.spi_mosi  (eth_mosi),
+		.spi_miso  (eth_miso),
+		.spi_int_n (eth_int_n),
+		.w_ie      (eth_ready),
+		.w_active  (eth_active)
+	);
+	// no DMA
+	assign dv_npr  = 1'b0;
+	assign dv_a    = 18'd0;
+	assign dv_c    = 2'd0;
+	assign dv_d    = 16'd0;
+	assign dv_msyn = 1'b0;
 `elsif VAX_UNIBUS
 	assign de_ssyn = 1'b0;
 	assign de_rd   = 16'd0;

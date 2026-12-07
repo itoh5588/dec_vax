@@ -31,6 +31,14 @@ module sim_b_top #(
 	output eth_mosi,
 	input  eth_miso
 `endif
+`ifdef ARTY_WZ
+	,
+	output eth_cs_n,
+	output eth_sclk,
+	output eth_mosi,
+	input  eth_miso,
+	input  eth_int_n
+`endif
 );
 
 	wire        xm_req, xm_we, xm_done, xm_busy, xm_ready, xm_rstb;
@@ -67,6 +75,15 @@ module sim_b_top #(
 		.eth_sclk   (eth_sclk),
 		.eth_mosi   (eth_mosi),
 		.eth_miso   (eth_miso),
+		.eth_ready  (),
+		.eth_active (),
+`endif
+`ifdef ARTY_WZ
+		.eth_cs_n   (eth_cs_n),
+		.eth_sclk   (eth_sclk),
+		.eth_mosi   (eth_mosi),
+		.eth_miso   (eth_miso),
+		.eth_int_n  (eth_int_n),
 		.eth_ready  (),
 		.eth_active (),
 `endif

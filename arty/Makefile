@@ -30,7 +30,7 @@ RVAX   = div.v ucode.v intrpt.v intclk.v constx.v consrx.v console.v mmu.v \
 MISTER = vax_uart.v vax_cache.v vax_sbi.v vax_uba.v vax_mba.v vax_rp07.v \
          vax_io.v vax_core.v
 CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))
-OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v rtl/arty_deuna.v
+OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v rtl/arty_deuna.v rtl/arty_wz.v
 SDSPI  = rtl/sdspi/slvtypes.vhd rtl/sdspi/sdspi_phy.vhd rtl/sdspi/sdspi_ctl.vhd
 
 .PHONY: wztb wzooc disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
@@ -74,21 +74,34 @@ build/mig/ip/mig_ddr3/mig_ddr3.xci: tcl/mig.tcl tcl/mkmigprj.py
 
 # build/vivado/rtl -> the core's rtl/ (the microcode's $readmemh paths
 # start with rtl/)
-bit: build/vivado/arty_top_b.bit
+# NIC=wz (make simb, bit, program, flash): WZ (arty_wz.v) in place of the
+# DEUNA, in build/simbwz, build/vivadowz
+ifeq ($(NIC),wz)
+SIMB_NIC = -DARTY_WZ
+SIMB_NICC = -DETH_INT
+SIMB_SFX = wz
+else
+SIMB_NIC = -DARTY_DEUNA
+SIMB_NICC =
+SIMB_SFX =
+endif
+VIV = build/vivado$(SIMB_SFX)
 
-build/vivado/arty_top_b.bit: $(CORE) $(OURS) rtl/arty_top_b.v $(SDSPI) \
-      xdc/arty_s7_50_b.xdc tcl/build.tcl build/mig/ip/mig_ddr3/mig_ddr3.xci build/bootrom.hex
-	mkdir -p build/vivado
-	ln -sfn ../../$(R) build/vivado/rtl
-	cp build/bootrom.hex build/vivado/bootrom.hex
-	cd build/vivado && . $(VIVADO_SETTINGS) && \
+bit: $(VIV)/arty_top_b.bit
+
+$(VIV)/arty_top_b.bit: $(CORE) $(OURS) rtl/arty_top_b.v $(SDSPI) \
+      xdc/arty_s7_50_b.xdc xdc/arty_wz.xdc tcl/build.tcl build/mig/ip/mig_ddr3/mig_ddr3.xci build/bootrom.hex
+	mkdir -p $(VIV)
+	ln -sfn ../../$(R) $(VIV)/rtl
+	cp build/bootrom.hex $(VIV)/bootrom.hex
+	cd $(VIV) && . $(VIVADO_SETTINGS) && NIC=$(NIC) \
 	  vivado -mode batch -nojournal -log vivado.log -source ../../tcl/build.tcl
 
-program: build/vivado/arty_top_b.bit
+program: $(VIV)/arty_top_b.bit
 	. $(VIVADO_SETTINGS) && vivado -mode batch -nojournal -nolog \
 	  -source tcl/program.tcl -tclargs $<
 
-flash: build/vivado/arty_top_b.bit
+flash: $(VIV)/arty_top_b.bit
 	. $(VIVADO_SETTINGS) && vivado -mode batch -nojournal -nolog \
 	  -source tcl/flash.tcl -tclargs $<
 
@@ -101,11 +114,11 @@ SIMB_SRC = $(CORE) $(OURS) sim/mig_ui_model.v sim/sdspi_model.v sim/sim_b_top.v
 # such as VMB's, tools/mkvmsboot.py); SIM_DEFS adds defines (-DVAX_WATCH;
 # -DSIM_ROM_VMS: SW1 on, the boot ROM boots VMS)
 ifeq ($(BOOTROM),0)
-SIMB_DIR = build/simb0
+SIMB_DIR = build/simb0$(SIMB_SFX)
 SIMB_ROM =
 SIMB_DEP =
 else
-SIMB_DIR = build/simb
+SIMB_DIR = build/simb$(SIMB_SFX)
 SIMB_ROM = -DARTY_BOOTROM -DARTY_BOOTROM_HEX='"$(CURDIR)/build/bootrom.hex"'
 SIMB_DEP = build/bootrom.hex
 endif
@@ -115,10 +128,10 @@ simb: $(SIMB_DIR)/Vsim_b_top
 $(SIMB_DIR)/Vsim_b_top: $(SIMB_SRC) sim/tb_arty.cpp sim/w5500_model.h $(SIMB_DEP)
 	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-TIMESCALEMOD \
 	  -DMISTER -DCLKPERBIT=16 -DCACHEIDX=10 -DCLK_MHZ=$(CLK_MHZ) -DVAX_EXT_MEM \
-	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ -DARTY_DEUNA $(SIMB_ROM) $(SIM_DEFS) \
+	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ $(SIMB_NIC) $(SIMB_ROM) $(SIM_DEFS) \
 	  -GCLK_HZ=$(CLK_MHZ)000000 -GUART_CLKS=$(SIM_UART_CLKS) \
 	  -I$(R) --top-module sim_b_top -Mdir $(SIMB_DIR) $(SIMB_SRC) $(CURDIR)/sim/tb_arty.cpp \
-	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DETH_MODEL -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
+	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DETH_MODEL $(SIMB_NICC) -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
 	  -o Vsim_b_top
 
 # from build/ (rtl -> the core's rtl/, for the microcode); no download:

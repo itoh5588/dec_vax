@@ -259,6 +259,9 @@ static void tick() {
 #ifdef ETH_MODEL
 	eth.tick(tb->eth_cs_n, tb->eth_sclk, tb->eth_mosi, eth_miso);
 	tb->eth_miso = eth_miso;
+#ifdef ETH_INT
+	tb->eth_int_n = eth.intn();
+#endif
 #endif
 }
 

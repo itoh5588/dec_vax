@@ -42,7 +42,11 @@ struct W5500 {
 	uint8_t rd(uint16_t a, uint8_t c) {
 		int bsb = c >> 3;
 		if (resetting > 0) { resetting--; return (bsb == 0 && a == 0) ? 0x80 : (bsb == 0 && a == 0x39) ? 0x04 : 0; }
-		if (bsb == 0) { if (a == 0x17) com[0x17] = sir(); return a < 0x40 ? com[a] : 0; }
+		if (bsb == 0) {
+			if (a == 0x17) com[0x17] = sir();
+			if (a == 0x2E) return phycfgr();
+			return a < 0x40 ? com[a] : 0;
+		}
 		int s = (bsb - 1) >> 2, k = (bsb - 1) & 3;
 		if (k == 0) {
 			if (a == 0x26 || a == 0x27) {
@@ -106,6 +110,17 @@ struct W5500 {
 		return v;
 	}
 	int intn() { return (sir() & com[0x18]) ? 0 : 1; }
+	// PHYCFGR: out of reset (RST 1) the link is up in the mode written
+	// (OPMD 1: OPMDC; auto-negotiation and the pins' default: 100 full);
+	// LNK, SPD, DPX in <2:0>
+	uint8_t phycfgr() {
+		uint8_t v = com[0x2E];
+		if (v == 0) v = 0xB8;                // the pins: all capable
+		if (!(v & 0x80)) return v & 0xF8;
+		static const uint8_t st[8] = { 1, 5, 3, 7, 3, 7, 7, 7 };
+		int m = (v & 0x40) ? (v >> 3) & 7 : 7;
+		return (v & 0xF8) | st[m];
+	}
 	// one clock of the SPI pins
 	void tick(int cs, int sck, int mosi, uint8_t &miso) {
 		if (cs) { cs_prev = 1; sck_prev = sck; return; }

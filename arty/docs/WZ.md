@@ -111,7 +111,14 @@ a Unibus reference plus 1.6 us of SPI: some 2-3 ms a full frame.
    RAM, +20.5 ns at 40 MHz (the DEUNA: 1,574 LUTs, 1,033, 1).
 3. `if_wz.c` in the ARTY kernel (`conf/files.vax`, `wz0 at uba? csr
    0164100 vector wzintr`), built on 4.3BSD in SIMH.
-4. The full-system bench (`simb`) with `ARTY_WZ`: that kernel boots, finds
-   `wz0`, pings the bench's host.
+4. Done: `make simb NIC=wz` (and `make bit NIC=wz`, the INTn pin in
+   `xdc/arty_wz.xdc`). The ARTY kernel finds `wz0 at uba0 csr 164100 vec
+   340`, comes up multi-user (`/fastboot` on the bench's copy of the
+   disk: the bench stops at the HALT of `reboot`, which the root's
+   salvage asks for), `wzstat` shows the link, and `ping 10.0.2.2` gets
+   3 of 3 back in 5-7 ms (the DEUNA: 5-8); `netstat -i` no errors.
+   Keys typed with `KEYGAP=200000` (without it `login` loses letters).
+   The bitstream: 29,394 LUTs (90.2%, the DEUNA's 94%), 98.5% slices
+   (100%), WNS +1.344 ns.
 5. On the board: ping, telnet, the speed message; then the speed of a
    bulk copy against the DEUNA's 15 KB/s.

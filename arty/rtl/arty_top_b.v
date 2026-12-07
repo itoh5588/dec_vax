@@ -13,9 +13,10 @@
 //         RGB0 green: last download ACK   RGB0 red: last download NAK
 //         RGB1 green: SD card initialized RGB1 red: last SD transfer failed
 //         RGB1 blue: SD transfer going on
-//         RGB0 blue: (ARTY_DEUNA) W5500 set up; blinks when frames go
+//         RGB0 blue: (ARTY_DEUNA) W5500 set up, (ARTY_WZ) the driver's
+//         interrupts on; blinks when frames go
 //  JC1/JC2: the DZ11's line 0 (TX out, RX in): 4.3BSD's tty00
-//  Shield (ARTY_DEUNA): a WIZnet W5500 Ethernet Shield, SPI on the 2x3
+//  Shield (ARTY_DEUNA, ARTY_WZ): a WIZnet W5500 Ethernet Shield, SPI on the 2x3
 //         SPI header (IO11-IO13), chip select IO10, the shield's SD card
 //         chip select (IO4) held high. The shield's ICSP RST pin must not
 //         touch the Arty's SS (= IO10): see docs/NIC.md
@@ -62,6 +63,15 @@ module arty_top_b (
 	output        eth_mosi,             // IO11
 	input         eth_miso,             // IO12
 	output        eth_sdcs_n,           // IO4: the shield's SD card, off
+`endif
+`ifdef ARTY_WZ
+	// the W5500 shield, for WZ (and INTn, IO2)
+	output        eth_cs_n,             // IO10
+	output        eth_sclk,             // IO13
+	output        eth_mosi,             // IO11
+	input         eth_miso,             // IO12
+	output        eth_sdcs_n,           // IO4: the shield's SD card, off
+	input         eth_int_n,            // IO2: the W5500's INTn
 `endif
 
 	// DDR3L
@@ -195,6 +205,9 @@ module arty_top_b (
 `ifdef ARTY_DEUNA
 	wire eth_ready, eth_active;
 	assign eth_sdcs_n = 1'b1;
+`elsif ARTY_WZ
+	wire eth_ready, eth_active;
+	assign eth_sdcs_n = 1'b1;
 `else
 	wire eth_ready = 1'b0, eth_active = 1'b0;
 `endif
@@ -226,6 +239,15 @@ module arty_top_b (
 		.eth_sclk   (eth_sclk),
 		.eth_mosi   (eth_mosi),
 		.eth_miso   (eth_miso),
+		.eth_ready  (eth_ready),
+		.eth_active (eth_active),
+`endif
+`ifdef ARTY_WZ
+		.eth_cs_n   (eth_cs_n),
+		.eth_sclk   (eth_sclk),
+		.eth_mosi   (eth_mosi),
+		.eth_miso   (eth_miso),
+		.eth_int_n  (eth_int_n),
 		.eth_ready  (eth_ready),
 		.eth_active (eth_active),
 `endif

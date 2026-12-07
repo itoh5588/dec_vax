@@ -1,6 +1,7 @@
 # WZ: the W5500 as itself, with a 4.3BSD driver
 
-Status, 2026-12-07: design. Nothing built yet.
+Status, 2026-12-07: `rtl/arty_wz.v` and its unit bench (`make wztb`) pass;
+187 LUTs out of context. The driver is next.
 
 The DEUNA (`NIC.md`) hides the W5500 behind a DEC device, so the systems'
 own drivers work. WZ is the other way round: the FPGA only carries SPI
@@ -41,7 +42,7 @@ bitstream has.
 
 | Address | Register | Bits |
 |---|---|---|
-| 764100 | WZCSR | <7> RDY (read only): no SPI transfer under way. <6> IE: interrupt enable. <5> INT (read only): INTn is low. <4> FRC (write 1): one interrupt now, if IE (for the probe). <0> OPEN: a frame is open (SCSn low); write 0 to close it. |
+| 764100 | WZCSR | <7> RDY (read only): no SPI transfer under way. <6> IE: interrupt enable. <5> INT (read only): INTn is low. <4> FRC (write 1): one interrupt now, if IE (for the probe). <2> ARM: the interrupt is armed; write 1 to arm it. <0> OPEN: a frame is open (SCSn low); write 0 to close it. |
 | 764102 | WZADR | the W5500 offset address (16 bits) for the next frame |
 | 764104 | WZCTL | written: opens a frame: SCSn low, sends WZADR and this byte (<7:3> BSB, <2> RWB; OM = 00, variable length), sets OPEN |
 | 764106 | WZDAT | in an open frame: a word read takes the next two bytes (the first in <7:0>), a word written sends two (<7:0> first), a byte write (DATOB) sends one |
@@ -54,10 +55,15 @@ driver needs no polling of RDY. Byte order: a frame is copied with word
 accesses to and from memory in its own order (the VAX is little-endian:
 the first byte is the low byte).
 
-Interrupt: BR5 while IE and (INT or FRC). It is a level: the driver clears
-the W5500's interrupt (Sn_IR) before it returns, so INTn goes high before
-the IPL comes down. FRC is cleared by the grant. INIT clears IE, FRC and
-OPEN (SCSn high).
+Interrupt: BR5 while IE and FRC, or IE and INT and ARM. INTn is a level
+that stays low until the driver has cleared the W5500's interrupt
+(Sn_IR), and the driver closes frames by writing WZCSR (IE stays on), so
+neither the level nor IE writes may ask again: the grant clears FRC and
+ARM, and only ARM written 1, IE going from 0 to 1, or INTn going high arm
+it again. The driver ends its interrupt routine with IE and ARM (0104):
+if INTn is still low (a frame came meanwhile) that is a new interrupt at
+once, so none is lost, and none comes while the routine runs. INIT clears
+IE, FRC, ARM and OPEN (SCSn high).
 
 SPI: mode 0, 10 MHz to start (as the DEUNA), 20 MHz later if the
 wiring takes it (the W5500 is good to 33.3 MHz; the Arty has 200 ohm
@@ -95,9 +101,14 @@ a Unibus reference plus 1.6 us of SPI: some 2-3 ms a full frame.
 ## Steps
 
 1. This design.
-2. `arty_wz.v` and a bench (`sim/wz_tb.cpp`) with the W5500 model, which
-   gets interrupts (SIR, SIMR, Sn_IR, Sn_IMR, INTn); the test drives the
-   registers as the driver will. Out-of-context synthesis for its size.
+2. Done: `arty_wz.v` and a bench (`sim/wz_tb.cpp`, `make wztb`) with the
+   W5500 model, which now has interrupts (SIR, SIMR, Sn_IR, Sn_IMR,
+   INTn). The test drives the registers as the driver will: the probe,
+   VERSIONR, MR.RST and its wait, SHAR, socket 0 open, a 61-byte frame
+   out, two frames in on one interrupt, the arming (it fails with IE
+   writes arming), INIT; slave sync waits 119 clocks at most (3 us).
+   Out of context (`make wzooc`): 187 LUTs, 141 registers, no block
+   RAM, +20.5 ns at 40 MHz (the DEUNA: 1,574 LUTs, 1,033, 1).
 3. `if_wz.c` in the ARTY kernel (`conf/files.vax`, `wz0 at uba? csr
    0164100 vector wzintr`), built on 4.3BSD in SIMH.
 4. The full-system bench (`simb`) with `ARTY_WZ`: that kernel boots, finds

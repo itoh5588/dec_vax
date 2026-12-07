@@ -3,6 +3,8 @@
 // Frames sent go to W5500::sent (and to the on_send hook, if set);
 // W5500::inject() puts a received frame in the RX buffer as the chip does
 // (a 2-byte length that counts itself, then the frame without its CRC).
+// Interrupts: Sn_IR (SEND_OK, RECV), Sn_IMR, SIR and SIMR; intn() is the
+// INTn pin (0: an unmasked socket interrupt is pending).
 //
 // SPDX-License-Identifier: BSD-2-Clause
 // Copyright (c) 2026 Akio Itoh
@@ -40,7 +42,7 @@ struct W5500 {
 	uint8_t rd(uint16_t a, uint8_t c) {
 		int bsb = c >> 3;
 		if (resetting > 0) { resetting--; return (bsb == 0 && a == 0) ? 0x80 : (bsb == 0 && a == 0x39) ? 0x04 : 0; }
-		if (bsb == 0) return a < 0x40 ? com[a] : 0;
+		if (bsb == 0) { if (a == 0x17) com[0x17] = sir(); return a < 0x40 ? com[a] : 0; }
 		int s = (bsb - 1) >> 2, k = (bsb - 1) & 3;
 		if (k == 0) {
 			if (a == 0x26 || a == 0x27) {
@@ -62,6 +64,7 @@ struct W5500 {
 		if (resetting > 0) { resetting--; return; }
 		if (bsb == 0) {
 			if (a == 0 && (v & 0x80)) { memset(sreg, 0, sizeof sreg);
+				com[0x16] = 0; com[0x18] = 0;
 				for (int s = 0; s < 8; s++) { sreg[s][0x1E] = 2; sreg[s][0x1F] = 2; }
 				resetting = 64; return; }
 			if (a < 0x40) com[a] = v;
@@ -95,7 +98,14 @@ struct W5500 {
 		rxb[w & 0x3FFF] = n >> 8; rxb[(w + 1) & 0x3FFF] = n;
 		for (size_t i = 0; i < f.size(); i++) rxb[(w + 2 + i) & 0x3FFF] = f[i];
 		p16(0, 0x2A, w + n);
+		sreg[0][2] |= 0x04;          // RECV
 	}
+	uint8_t sir() {
+		uint8_t v = 0;
+		for (int s = 0; s < 8; s++) if (sreg[s][2] & sreg[s][0x2C]) v |= 1 << s;
+		return v;
+	}
+	int intn() { return (sir() & com[0x18]) ? 0 : 1; }
 	// one clock of the SPI pins
 	void tick(int cs, int sck, int mosi, uint8_t &miso) {
 		if (cs) { cs_prev = 1; sck_prev = sck; return; }

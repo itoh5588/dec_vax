@@ -33,7 +33,7 @@ CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))
 OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v rtl/arty_deuna.v
 SDSPI  = rtl/sdspi/slvtypes.vhd rtl/sdspi/sdspi_phy.vhd rtl/sdspi/sdspi_ctl.vhd
 
-.PHONY: disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
+.PHONY: wztb wzooc disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
 
 # ---------------------------------------------------------------- 4.3BSD
 disk: $(DISK)
@@ -146,5 +146,21 @@ deunaooc: rtl/arty_deuna.v tcl/deuna_ooc.tcl
 	  vivado -mode batch -nojournal -log ooc.log -source ../../tcl/deuna_ooc.tcl
 	grep -E '^\| (Slice LUTs|Slice Registers|Block RAM Tile)' build/deuna_ooc/util.rpt
 
+# WZ alone (docs/WZ.md): a unit bench with the W5500 model, and an
+# out-of-context synthesis for its size
+wztb: build/wz/Vwz
+	build/wz/Vwz
+
+build/wz/Vwz: rtl/arty_wz.v sim/wz_tb.cpp sim/w5500_model.h
+	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH \
+	  --top-module arty_wz -Mdir build/wz rtl/arty_wz.v \
+	  $(CURDIR)/sim/wz_tb.cpp -CFLAGS "-O1 -w" -o Vwz
+
+wzooc: rtl/arty_wz.v tcl/wz_ooc.tcl
+	mkdir -p build/wz_ooc
+	cd build/wz_ooc && . $(VIVADO_SETTINGS) && \
+	  vivado -mode batch -nojournal -log ooc.log -source ../../tcl/wz_ooc.tcl
+	grep -E '^\| (Slice LUTs|Slice Registers|Block RAM Tile)' build/wz_ooc/util.rpt
+
 clean:
-	rm -rf build/simb build/vivado build/bootrom.hex build/deuna build/deuna_ooc
+	rm -rf build/simb build/vivado build/bootrom.hex build/deuna build/deuna_ooc build/wz build/wz_ooc

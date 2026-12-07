@@ -22,6 +22,7 @@ master		ht0	at mba? drive ?
 tape		tu0	at ht0 slave 0
 device		dz0	at uba? csr 0160100 flags 0xff	vector dzrint dzxint
 device		de0	at uba? csr 0174510	vector deintr
+device		wz0	at uba? csr 0164100 flags 0	vector wzintr
 pseudo-device	pty
 pseudo-device	loop
 pseudo-device	ether

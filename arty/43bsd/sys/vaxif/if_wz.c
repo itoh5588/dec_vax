@@ -62,6 +62,7 @@ u_short wzstd[] = { 0 };
 struct	uba_driver wzdriver =
 	{ wzprobe, 0, wzattach, 0, wzstd, "wz", wzinfo };
 int	wzinit(), wzoutput(), wzioctl(), wzreset(), wzwatch();
+extern	struct ifnet loif;
 struct	mbuf *wzget();
 
 /* the station address: DEC's prefix, as the DEUNA bitstream has it */
@@ -548,6 +549,7 @@ wzoutput(ifp, m0, dst)
 	register struct wz_softc *ws = &wz_softc[ifp->if_unit];
 	register struct mbuf *m = m0;
 	register struct ether_header *eh;
+	struct mbuf *mcopy = (struct mbuf *)0;
 	int usetrailers;
 
 	if ((ifp->if_flags & (IFF_UP|IFF_RUNNING)) != (IFF_UP|IFF_RUNNING)) {
@@ -560,6 +562,19 @@ wzoutput(ifp, m0, dst)
 		idst = ((struct sockaddr_in *)dst)->sin_addr;
 		if (!arpresolve(&ws->ws_ac, m, &idst, edst, &usetrailers))
 			return (0);	/* if not yet resolved */
+		/*
+		 * The W5500 does not hear its own frames (as the 3Com board,
+		 * if_ec.c); the DEUNA does (MTCH). So, as the DEUNA: a
+		 * broadcast goes out and a copy to us through the loopback;
+		 * a frame to our own address (arpresolve gives it when lo0
+		 * is not up) only to us.
+		 */
+		if (!bcmp((caddr_t)edst, (caddr_t)etherbroadcastaddr,
+		    sizeof (edst)))
+			mcopy = m_copy(m, 0, (int)M_COPYALL);
+		else if (!bcmp((caddr_t)edst, (caddr_t)ws->ws_addr,
+		    sizeof (edst)))
+			return (looutput(&loif, m, dst));
 		type = ETHERTYPE_IP;
 		break;
 #endif
@@ -607,14 +622,18 @@ wzoutput(ifp, m0, dst)
 		IF_DROP(&ifp->if_snd);
 		splx(s);
 		m_freem(m);
+		if (mcopy)
+			m_freem(mcopy);
 		return (ENOBUFS);
 	}
 	IF_ENQUEUE(&ifp->if_snd, m);
 	wzstart(ifp->if_unit);
 	splx(s);
-	return (0);
+	return (mcopy ? looutput(&loif, mcopy, dst) : 0);
 bad:
 	m_freem(m0);
+	if (mcopy)
+		m_freem(mcopy);
 	return (error);
 }
 

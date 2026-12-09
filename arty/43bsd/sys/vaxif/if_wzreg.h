@@ -94,3 +94,36 @@ struct wzstat {
 	long	ws_rxbad;	/* frames in with a bad length */
 };
 #define	SIOCGWZSTAT	_IOWR(i,40, struct ifreq)
+
+/*
+ * SIOCGWZDIAG: the send side, to see a send that stops: socket 0's
+ * registers now, the driver's queue and counts, and the registers as
+ * they were at the last frame given up waiting for SEND_OK. Read only.
+ */
+struct wzdiag {
+	char	wd_name[IFNAMSIZ];	/* wz0, as in an ifreq */
+	u_char	wd_cr;			/* Sn_CR now */
+	u_char	wd_ir;			/* Sn_IR now */
+	u_char	wd_sr;			/* Sn_SR now */
+	u_char	wd_flags;		/* ws_flags (2: TXBUSY) */
+	u_short	wd_txfsr;		/* Sn_TX_FSR now */
+	u_short	wd_txrd;		/* Sn_TX_RD now */
+	u_short	wd_txwr;		/* Sn_TX_WR now */
+	u_short	wd_lastwr;		/* the TX_WR the driver wrote last */
+	u_short	wd_rxrsr;		/* Sn_RX_RSR now */
+	u_short	wd_rxrd;		/* Sn_RX_RD now */
+	long	wd_sndlen;		/* frames on if_snd */
+	long	wd_snddrops;		/* frames dropped, if_snd full */
+	long	wd_txtime;		/* seconds the frame has been sent */
+	long	wd_nsend;		/* SEND commands */
+	long	wd_nsendok;		/* SEND_OK interrupts */
+	long	wd_nrecv;		/* RECV commands */
+	/* at the last frame given up waiting for SEND_OK */
+	long	wd_tmo;			/* frames given up */
+	u_char	wd_tcr, wd_tir;		/* Sn_CR, Sn_IR */
+	u_short	wd_ttxfsr;		/* Sn_TX_FSR */
+	u_short	wd_ttxrd, wd_ttxwr;	/* Sn_TX_RD, Sn_TX_WR */
+	u_short	wd_tlastwr;		/* the TX_WR the driver wrote */
+	u_short	wd_tpad;
+};
+#define	SIOCGWZDIAG	_IOWR(i,41, struct wzdiag)

@@ -83,6 +83,7 @@ struct	wz_softc {
 	int	ws_phy;			/* PHYCFGR last seen */
 	int	ws_txtime;		/* seconds the frame has been sent */
 	struct	wzstat ws_stat;
+	struct	wzdiag ws_diag;		/* counts and the timeout snapshot */
 } wz_softc[NWZ];
 
 /*
@@ -350,6 +351,8 @@ wzstart(unit)
 	m_freem(m0);
 	wzw16(ws, WZB_S0, S_TX_WR, (wr + tot) & 0xffff);
 	wzw8(ws, WZB_S0, S_CR, SCR_SEND);
+	ws->ws_diag.wd_lastwr = (wr + tot) & 0xffff;
+	ws->ws_diag.wd_nsend++;
 	ws->ws_flags |= WSF_TXBUSY;
 	ws->ws_txtime = 0;
 }
@@ -379,6 +382,7 @@ wzintr(unit)
 	if (ir & SIR_SENDOK) {
 		ws->ws_flags &= ~WSF_TXBUSY;
 		ws->ws_if.if_opackets++;
+		ws->ws_diag.wd_nsendok++;
 	}
 	wzstart(unit);
 	ws->ws_dev->wzcsr = WZ_IE | WZ_ARM;
@@ -432,6 +436,7 @@ wzrecv(unit)
 		wzw16(ws, WZB_S0, S_RX_RD,
 		    (rd + 2 + sizeof (struct ether_header) + len) & 0xffff);
 		wzw8(ws, WZB_S0, S_CR, SCR_RECV);
+		ws->ws_diag.wd_nrecv++;
 		if (m == 0)
 			continue;
 		ws->ws_if.if_ipackets++;
@@ -650,6 +655,7 @@ wzwatch(unit)
 	register struct wz_softc *ws = &wz_softc[unit];
 	register struct ifnet *ifp = &ws->ws_if;
 	register int phy;
+	register struct wzdiag *d;
 	int s;
 
 	s = splimp();
@@ -672,6 +678,15 @@ wzwatch(unit)
 	}
 	ws->ws_phy = phy;
 	if ((ws->ws_flags & WSF_TXBUSY) && ++ws->ws_txtime >= 3) {
+		/* the registers as they are now, before the next frame */
+		d = &ws->ws_diag;
+		d->wd_tmo++;
+		d->wd_tcr = wzr8(ws, WZB_S0, S_CR);
+		d->wd_tir = wzr8(ws, WZB_S0, S_IR);
+		d->wd_ttxfsr = wzr16(ws, WZB_S0, S_TX_FSR);
+		d->wd_ttxrd = wzr16(ws, WZB_S0, S_TX_RD);
+		d->wd_ttxwr = wzr16(ws, WZB_S0, S_TX_WR);
+		d->wd_tlastwr = d->wd_lastwr;
 		ws->ws_flags &= ~WSF_TXBUSY;
 		ws->ws_stat.ws_txtmo++;
 		ifp->if_oerrors++;
@@ -695,6 +710,7 @@ wzioctl(ifp, cmd, data)
 	register struct ifaddr *ifa = (struct ifaddr *)data;
 	register struct wz_softc *ws = &wz_softc[ifp->if_unit];
 	struct wzstat *wst;
+	register struct wzdiag *d;
 	int s = splimp(), error = 0;
 
 	switch (cmd) {
@@ -747,6 +763,25 @@ wzioctl(ifp, cmd, data)
 		ws->ws_stat.ws_phycfgr = wzr8(ws, WZB_COM, W_PHYCFGR);
 		ws->ws_stat.ws_sr = wzr8(ws, WZB_S0, S_SR);
 		*wst = ws->ws_stat;
+		break;
+
+	case SIOCGWZDIAG:
+		/* the name stays as the caller gave it */
+		d = &ws->ws_diag;
+		d->wd_cr = wzr8(ws, WZB_S0, S_CR);
+		d->wd_ir = wzr8(ws, WZB_S0, S_IR);
+		d->wd_sr = wzr8(ws, WZB_S0, S_SR);
+		d->wd_flags = ws->ws_flags;
+		d->wd_txfsr = wzr16(ws, WZB_S0, S_TX_FSR);
+		d->wd_txrd = wzr16(ws, WZB_S0, S_TX_RD);
+		d->wd_txwr = wzr16(ws, WZB_S0, S_TX_WR);
+		d->wd_rxrsr = wzr16(ws, WZB_S0, S_RX_RSR);
+		d->wd_rxrd = wzr16(ws, WZB_S0, S_RX_RD);
+		d->wd_sndlen = ifp->if_snd.ifq_len;
+		d->wd_snddrops = ifp->if_snd.ifq_drops;
+		d->wd_txtime = ws->ws_txtime;
+		bcopy((caddr_t)d + IFNAMSIZ, data + IFNAMSIZ,
+		    sizeof (struct wzdiag) - IFNAMSIZ);
 		break;
 
 	default:

@@ -1,6 +1,7 @@
 /*
  * wzstat - the W5500's state on 4.3BSD (if_wz.c): link, speed, duplex,
- * the PHY mode, the socket, the driver's counts.
+ * the PHY mode, the socket, the driver's counts, and the send side
+ * (SIOCGWZDIAG: socket 0's TX registers, the queue, the last timeout).
  *
  *	wzstat [wz0]
  *
@@ -27,6 +28,20 @@ struct wzstat {
 };
 #define	SIOCGWZSTAT	_IOWR(i,40, struct ifreq)
 
+/* from /sys/vaxif/if_wzreg.h: the send side (kernels after 12-09) */
+struct wzdiag {
+	char	wd_name[IFNAMSIZ];
+	u_char	wd_cr, wd_ir, wd_sr, wd_flags;
+	u_short	wd_txfsr, wd_txrd, wd_txwr, wd_lastwr;
+	u_short	wd_rxrsr, wd_rxrd;
+	long	wd_sndlen, wd_snddrops, wd_txtime;
+	long	wd_nsend, wd_nsendok, wd_nrecv;
+	long	wd_tmo;
+	u_char	wd_tcr, wd_tir;
+	u_short	wd_ttxfsr, wd_ttxrd, wd_ttxwr, wd_tlastwr, wd_tpad;
+};
+#define	SIOCGWZDIAG	_IOWR(i,41, struct wzdiag)
+
 char *modes[] = { "auto-negotiation", "10 half (fixed)", "10 full (fixed)",
 	"100 half (fixed)", "100 full (fixed)" };
 
@@ -36,6 +51,7 @@ main(argc, argv)
 {
 	struct ifreq ifr;
 	struct wzstat *ws = (struct wzstat *)&ifr.ifr_addr;
+	struct wzdiag wd;
 	int s, p;
 
 	strncpy(ifr.ifr_name, argc > 1 ? argv[1] : "wz0", sizeof ifr.ifr_name);
@@ -60,5 +76,24 @@ main(argc, argv)
 	    ws->ws_sr == 0x42 ? " (MACRAW)" : "");
 	printf("counts:  %ld interrupts, %ld send timeouts, %ld bad lengths\n",
 	    ws->ws_intr, ws->ws_txtmo, ws->ws_rxbad);
+
+	bzero((char *)&wd, sizeof wd);
+	strncpy(wd.wd_name, ifr.ifr_name, sizeof wd.wd_name);
+	if (ioctl(s, SIOCGWZDIAG, (caddr_t)&wd) < 0) {
+		printf("send:    (no SIOCGWZDIAG in this kernel)\n");
+		exit(0);
+	}
+	printf("send:    %ld SEND, %ld SEND_OK, %ld RECV; %s, %ld s; ",
+	    wd.wd_nsend, wd.wd_nsendok, wd.wd_nrecv,
+	    (wd.wd_flags & 2) ? "busy" : "idle", wd.wd_txtime);
+	printf("queue %ld, %ld dropped\n", wd.wd_sndlen, wd.wd_snddrops);
+	printf("now:     CR %02x IR %02x SR %02x TX_FSR %04x RD %04x WR %04x",
+	    wd.wd_cr, wd.wd_ir, wd.wd_sr, wd.wd_txfsr, wd.wd_txrd, wd.wd_txwr);
+	printf(" (wrote %04x)\n", wd.wd_lastwr);
+	printf("         RX_RSR %04x RX_RD %04x\n", wd.wd_rxrsr, wd.wd_rxrd);
+	if (wd.wd_tmo)
+		printf("timeout: #%ld: CR %02x IR %02x TX_FSR %04x RD %04x WR %04x (wrote %04x)\n",
+		    wd.wd_tmo, wd.wd_tcr, wd.wd_tir, wd.wd_ttxfsr,
+		    wd.wd_ttxrd, wd.wd_ttxwr, wd.wd_tlastwr);
 	exit(0);
 }

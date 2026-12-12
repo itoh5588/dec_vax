@@ -421,6 +421,17 @@ module arty_sys #(
 	assign ub_br   = dz_br | de_br;
 	assign ub_intr = dz_intr | de_intr;
 	assign ub_vec  = dz_intr ? dz_vec : de_vec;
+
+	// BR5 is the DZ11's and the NIC's: the grant goes to the DZ11 if it
+	// asks, to the NIC only in the grant's first clock and only if the
+	// DZ11 is not asking then. The DZ11 drops BR5 the clock after it has
+	// taken the grant, and the adapter drops the grant a clock later: the
+	// NIC must not see that clock as a grant of its own (2026-12-10: WZ
+	// took it, its vector was never read, and it asked no more)
+	reg   [3:0] ub_bg_q;
+	always @(posedge clk)
+		ub_bg_q <= ub_bg;
+	wire  [3:0] ne_bg = ub_bg & ~ub_bg_q & ~dz_br;
 `endif
 
 	// the console's map shows the memory in megabytes (one for the block
@@ -571,7 +582,7 @@ module arty_sys #(
 		.ub_ssyn  (de_ssyn),
 		.ub_rd    (de_rd),
 		.ub_br    (de_br),
-		.ub_bg    (ub_bg & ~dz_br),         // the DZ11 first
+		.ub_bg    (ne_bg),                  // the DZ11 first
 		.ub_intr  (de_intr),
 		.ub_vec   (de_vec),
 		.ub_init  (ub_init),
@@ -601,7 +612,7 @@ module arty_sys #(
 		.ub_ssyn   (de_ssyn),
 		.ub_rd     (de_rd),
 		.ub_br     (de_br),
-		.ub_bg     (ub_bg & ~dz_br),        // the DZ11 first
+		.ub_bg     (ne_bg),                 // the DZ11 first
 		.ub_intr   (de_intr),
 		.ub_vec    (de_vec),
 		.ub_init   (ub_init),

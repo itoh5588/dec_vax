@@ -33,7 +33,7 @@ CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))
 OURS   = rtl/arty_sys.v rtl/arty_mem_mig.v rtl/arty_sdcard.v rtl/arty_dz11.v rtl/arty_deuna.v rtl/arty_wz.v
 SDSPI  = rtl/sdspi/slvtypes.vhd rtl/sdspi/sdspi_phy.vhd rtl/sdspi/sdspi_ctl.vhd
 
-.PHONY: wztb wzooc disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
+.PHONY: racetb wztb wzooc disk bootrom mig bit program flash simb simboot vms46 deunatb deunaooc clean
 
 # ---------------------------------------------------------------- 4.3BSD
 disk: $(DISK)
@@ -168,6 +168,17 @@ build/wz/Vwz: rtl/arty_wz.v sim/wz_tb.cpp sim/w5500_model.h
 	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH \
 	  --top-module arty_wz -Mdir build/wz rtl/arty_wz.v \
 	  $(CURDIR)/sim/wz_tb.cpp -CFLAGS "-O1 -w" -o Vwz
+
+# The BR5 grant shared by the DZ11 and WZ (2026-12-10 lost interrupt):
+# vax_uba, arty_dz11 and arty_wz as arty_sys.v wires them
+racetb: build/race/Vrace
+	build/race/Vrace
+
+build/race/Vrace: sim/race_top.v sim/race_tb.cpp rtl/arty_dz11.v rtl/arty_wz.v ../rtl/mister/vax_uba.v
+	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH \
+	  --top-module race_top -Mdir build/race sim/race_top.v \
+	  ../rtl/mister/vax_uba.v rtl/arty_dz11.v rtl/arty_wz.v \
+	  $(CURDIR)/sim/race_tb.cpp -CFLAGS "-O1 -w" -o Vrace
 
 wzooc: rtl/arty_wz.v tcl/wz_ooc.tcl
 	mkdir -p build/wz_ooc

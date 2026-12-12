@@ -4,17 +4,28 @@
 //    vax_core     r-vax CPU + M10K cache + 32 MB SDRAM + SBI stubs
 //    vax_selftest power-on SDRAM test and banner (owns memory, CPU in reset)
 //    loader       HPS file download (OSD "Load Program") into SDRAM
-//    autostart    types FR<addr><CR>G into the console monitor after a load
+//    autostart    types FR<addr><CR>G into the console monitor after a load;
+//                 after a boot (OSD "Boot", VMB.EXE loaded at 200) it
+//                 deposits the registers the 8600 console gives VMB first
 //    vax_kbd      USB keyboard -> ASCII -> console receive line (TTI)
 //    vt_term      console transmit line (TTO) -> on-screen terminal
-//    UART bridge  the same console on the MiSTer UART at 115200 baud
+//    UART bridge  the same console on the MiSTer UART at 115200 baud, or
+//                 (OSD) the DZ11's line 0 there instead
 //    beeper       BEL -> short tone on the audio output
 //
 //  Console wiring: the r-vax console is a serial line inside the CPU
 //  (constx/consrx on IPRs 20h-23h). Its bit rate is set by CLKPERBIT and is
 //  deliberately fast here - it never leaves the FPGA, and a slow line would
 //  only make the screen crawl. The MiSTer UART, which does leave the FPGA,
-//  gets its own pair of 115200 baud converters with FIFOs.
+//  gets its own pair of 115200 baud converters with FIFOs - or, with
+//  uart_dz, it is the DZ11's line 0 (vax_dz11.v, on the Unibus): a second
+//  terminal line at the speed and format the operating system gives it,
+//  wired as a local line (its carrier always on, its DTR not passed on).
+//
+//  The DEUNA (vax_deuna.v, on the Unibus) is there when deuna is on (the
+//  OSD); its frames leave and arrive on the eth_* ports, which the top
+//  level ties off until something carries them out of the FPGA: a frame
+//  sent then goes out on a segment where no other station answers.
 //
 //  Part of the MiSTer port of r-vax (VAX CPU in Verilog by Anders Magnusson).
 //  SPDX-License-Identifier: BSD-2-Clause
@@ -45,9 +56,14 @@ module vax_system #(
 	input       [1:0] load_base,    // 0: 0x1000, 1: 0x0, 2: 0x200, 3: 0x10000
 	input             start_200,    // start at 0x200 instead of the load address
 	input             autostart,
+	input             boot_unit,    // OSD Boot: RP07 unit (DBA0, DBA1)
+	input      [31:0] boot_r5,      // OSD Boot: VMB's boot flags (R5)
 	input       [1:0] color,
 	input             kbd_es,
+	input             term_7bit,    // the terminal takes 7 bits and parity
 	input             uart_console,
+	input             uart_dz,      // the MiSTer UART is the DZ11's line 0
+	input             deuna,        // the DEUNA is on the Unibus
 	input             ctrlp_halt,   // Ctrl+P halts the CPU instead of being typed
 	input             halt_osd,     // one clock pulse: halt the CPU (OSD)
 	input             selftest_en,
@@ -55,6 +71,7 @@ module vax_system #(
 	input       [2:0] rdphase_sel,  // 0 = calibrated, 1..4 = force phase 0..3
 	input       [1:0] diag,         // fault finding: <0> cache off, <1> TB off
 	input      [15:0] sdram_sz,
+	input      [64:0] rtc,          // hps_io RTC: the time of day, local, BCD
 
 	input      [10:0] ps2_key,
 	input             uart_rxd,
@@ -89,6 +106,19 @@ module vax_system #(
 	input      [63:0] img_size,
 	output            disk_active,
 
+	// the DEUNA's frame port (vax_deuna.v)
+	input      [11:0] eth_fb_ad,
+	input       [7:0] eth_fb_wd,
+	input             eth_fb_we,
+	output      [7:0] eth_fb_rd,
+	output            eth_tx_req,
+	output     [11:0] eth_tx_len,
+	input             eth_tx_ack,
+	input             eth_tx_fail,
+	input             eth_rx_req,
+	input      [11:0] eth_rx_len,
+	output            eth_rx_ack,
+
 	// video
 	output            ce_pix,
 	output            hs,
@@ -107,9 +137,26 @@ module vax_system #(
 	wire mem_ready;
 	wire cpu_halted;
 	reg  halt_req;      // Ctrl+P / OSD halt, one clock (see the console input)
+	reg  con_boot;      // a boot begins: the console's COLD flag, one clock
+
+	// ------------------------------------------------------------ time of year
+	// TODR at power-up from MiSTer's real-time clock, as the 8600's
+	// battery-backed TOY clock would have kept it (vax_toy.v)
+	wire        todr_ld;
+	wire [31:0] todr_val;
+	vax_toy toy(
+		.clk (clk),
+		.rtc (rtc),
+		.ld  (todr_ld),
+		.val (todr_val)
+	);
 
 	// ------------------------------------------------------------ loader
-	wire        ldr_go = ioctl_download && (ioctl_index[5:0] == 6'd1);
+	// ioctl_index 1: OSD Load Program, at the OSD's load address;
+	// ioctl_index 2: OSD Boot - VMB.EXE, at 200 as the 8600 console loads it
+	// (EK-V8600-OG chapter 3), then started as the console starts it.
+	wire        ldr_boot = (ioctl_index[5:0] == 6'd2);
+	wire        ldr_go = ioctl_download && (ioctl_index[5:0] == 6'd1 || ldr_boot);
 	reg         ldr_stb, ldr_busy;
 	reg  [22:0] ldr_adr;
 	reg   [3:0] ldr_sel;
@@ -117,7 +164,9 @@ module vax_system #(
 	reg  [24:0] base;
 
 	always @* begin
-		case (load_base)
+		if (ldr_boot)
+			base = 25'h0000200;
+		else case (load_base)
 		2'd0: base = 25'h0001000;
 		2'd1: base = 25'h0000000;
 		2'd2: base = 25'h0000200;
@@ -291,6 +340,8 @@ module vax_system #(
 
 	wire tti_rx, tto_tx;
 
+	wire       dz_txd;           // the DZ11's line 0 (the MiSTer UART, OSD)
+
 	vax_core #(.CLK_HZ(CLK_HZ), .CACHEIDX(CACHEIDX), .TSCALE(TSCALE)) core (
 		.clk        (clk),
 		.rst_mem    (rst_mem),
@@ -312,6 +363,9 @@ module vax_system #(
 		.tti_rx     (tti_rx),
 		.tto_tx     (tto_tx),
 		.halt_req   (halt_req),
+		.con_boot   (con_boot),
+		.todr_ld    (todr_ld),
+		.todr_val   (todr_val),
 		.diag       (diag),
 
 		.stat_hit   (),
@@ -343,7 +397,25 @@ module vax_system #(
 		.img_mounted  (img_mounted),
 		.img_readonly (img_readonly),
 		.img_size     (img_size),
-		.disk_active  (disk_active)
+		.disk_active  (disk_active),
+		// the DZ11's line 0 on the MiSTer UART, a local line: carrier on
+		.dz_txd       (dz_txd),
+		.dz_rxd       (uart_dz ? uart_rxd : 1'b1),
+		.dz_dtr       (),
+		.dz_co        (uart_dz),
+		// the DEUNA
+		.de_en        (deuna),
+		.eth_fb_ad    (eth_fb_ad),
+		.eth_fb_wd    (eth_fb_wd),
+		.eth_fb_we    (eth_fb_we),
+		.eth_fb_rd    (eth_fb_rd),
+		.eth_tx_req   (eth_tx_req),
+		.eth_tx_len   (eth_tx_len),
+		.eth_tx_ack   (eth_tx_ack),
+		.eth_tx_fail  (eth_tx_fail),
+		.eth_rx_req   (eth_rx_req),
+		.eth_rx_len   (eth_rx_len),
+		.eth_rx_ack   (eth_rx_ack)
 	);
 
 	// --------------------------------------------- console output (TTO)
@@ -359,8 +431,27 @@ module vax_system #(
 		.valid (rx_valid)
 	);
 
+	// the terminal's reports (device attributes, cursor position) go back
+	// on the console line like typed characters (see the input FIFO) -
+	// unless the MiSTer UART is a console too: the terminal on its other
+	// end answers then, and two answers would reach the computer
+	wire [7:0] ans_data;
+	wire       ans_valid;
+	wire       ans_take;
+
+	// A terminal set to 7 bits, as a VT100 can be, takes the eighth bit of
+	// each character for parity and leaves it out. 4.3BSD needs that: its
+	// console driver sends every character it prints for a program with
+	// even parity in bit 7 (cnstart, partab), so on 8 bits half of them
+	// would come out as other, Latin-1, characters. The MiSTer UART gets
+	// the same 7 bits.
+	wire [7:0] tto_char = term_7bit ? {1'b0, rx_data[6:0]} : rx_data;
+
+	// the terminal's cursor key and keypad modes, for the keyboard
+	wire       term_ckm, term_kpam;
+
 	// the self test writes to the screen before the CPU is released
-	wire [7:0] term_data  = st_busy ? st_char : rx_data;
+	wire [7:0] term_data  = st_busy ? st_char : tto_char;
 	wire       term_valid = st_busy ? st_stb  : rx_valid;
 
 	vt_term term (
@@ -371,6 +462,11 @@ module vax_system #(
 		.rx_ready (term_ready),
 		.color    (color),
 		.bell     (bell),
+		.ans_data (ans_data),
+		.ans_valid(ans_valid),
+		.ans_take (ans_take),
+		.cur_app  (term_ckm),
+		.kp_app   (term_kpam),
 		.ce_pix   (ce_pix),
 		.hs       (hs),
 		.vs       (vs),
@@ -422,14 +518,23 @@ module vax_system #(
 		end
 	end
 
+	wire       host_txd;
+
 	vax_uart_tx #(.CLKS(UART_CPB + 1)) host_tx (
 		.clk   (clk),
 		.rst   (rst_mem),
 		.data  (utx_byte),
 		.start (utx_start),
 		.busy  (utx_busy),
-		.txd   (uart_txd)
+		.txd   (host_txd)
 	);
+
+	// the MiSTer UART: the console's copy, or the DZ11's line 0
+	assign uart_txd = uart_dz ? dz_txd : host_txd;
+
+	// the console takes input from the UART (OSD) only when the UART is
+	// the console's
+	wire       ucon = uart_console && !uart_dz;
 
 	// host -> console input
 	wire [7:0] urx_data;
@@ -438,7 +543,7 @@ module vax_system #(
 	vax_uart_rx #(.CLKS(UART_CPB + 1)) host_rx (
 		.clk   (clk),
 		.rst   (rst_mem),
-		.rxd   (uart_rxd),
+		.rxd   (uart_dz ? 1'b1 : uart_rxd),
 		.data  (urx_data),
 		.valid (urx_valid)
 	);
@@ -452,26 +557,39 @@ module vax_system #(
 		.rst       (rst_mem),
 		.ps2_key   (ps2_key),
 		.layout_es (kbd_es),
+		.ckm       (term_ckm),
+		.kpam      (term_kpam),
 		.data      (kbd_data),
 		.valid     (kbd_valid)
 	);
 
 	// autostart: after a download, type "FR" <8 hex digits> CR "G" into the
-	// console monitor, which deposits the PC and starts the program
+	// console monitor, which deposits the PC and starts the program.
+	//
+	// After a boot (ioctl_index 2) it gives VMB what the 8600 console's boot
+	// command procedures give it for a Massbus disk (EK-V8600-OG chapter 3,
+	// DBnBOO.COM): R0 = 0, the device type; R1 = 8, the TR of the RH780,
+	// SBIA 0 in <7:4>; R2 = R3 = the drive's unit; R4 = 0; R5 = the boot
+	// flags; SP = 200; then PC = 200 and "G", as "nR" <8 digits> CR deposits.
 	localparam [31:0] AS_DELAY = CLK_HZ / 20;     // 50 ms before the first key
 	localparam [31:0] AS_GAP   = CLK_HZ / 2000;   // 0.5 ms between keys
 
 	reg        as_run;
-	reg  [3:0] as_idx;
+	reg        as_boot;          // the download was a boot
+	reg  [2:0] as_dep;           // the deposit being typed
+	reg  [3:0] as_pos;           // its character: register, R, 8 digits, CR
 	reg [31:0] as_tmr;
 	reg        as_valid;
 	reg  [7:0] as_data;
 	reg        ldr_go_d;
+	reg        ldr_boot_q;       // ldr_boot of the download that ran
 
 	initial begin
 		as_run = 1'b0;
+		as_boot = 1'b0;
 		as_valid = 1'b0;
 		ldr_go_d = 1'b0;
+		ldr_boot_q = 1'b0;
 	end
 
 	function [7:0] hexd;
@@ -481,34 +599,68 @@ module vax_system #(
 
 	wire [31:0] start_addr = start_200 ? 32'h00000200 : {7'd0, base};
 
+	// the deposits: a boot types all eight, a program load only the last
+	reg  [3:0] dep_reg;
+	reg [31:0] dep_val;
+	always @* begin
+		case (as_dep)
+		3'd0: begin dep_reg = 4'h0; dep_val = 32'd0; end
+		3'd1: begin dep_reg = 4'h1; dep_val = 32'd8; end
+		3'd2: begin dep_reg = 4'h2; dep_val = {31'd0, boot_unit}; end
+		3'd3: begin dep_reg = 4'h3; dep_val = {31'd0, boot_unit}; end
+		3'd4: begin dep_reg = 4'h4; dep_val = 32'd0; end
+		3'd5: begin dep_reg = 4'h5; dep_val = boot_r5; end
+		3'd6: begin dep_reg = 4'hE; dep_val = 32'h00000200; end
+		default: begin dep_reg = 4'hF; dep_val = as_boot ? 32'h00000200 : start_addr; end
+		endcase
+	end
+
+	// The console sets its COLD flag when it begins a bootstrap (VAX
+	// 8600/8650 Console Software Specification, the BOOT command): the CPU
+	// reads it through the logical console and clears it once booted
+	// (rtl/cons86.v).
+	initial con_boot = 1'b0;
+	always @(posedge clk)
+		con_boot <= ldr_go_d && !ldr_go && ldr_boot_q;
+
 	always @(posedge clk) begin
 		ldr_go_d <= ldr_go;
+		if (ldr_go)
+			ldr_boot_q <= ldr_boot;
 		as_valid <= 1'b0;
 		if (rst_mem || rst_sys) begin
 			as_run <= 1'b0;
 		end else if (ldr_go_d && !ldr_go) begin  // download finished
-			as_run <= autostart;
-			as_idx <= 4'd0;
-			as_tmr <= AS_DELAY;
+			as_run  <= autostart | ldr_boot_q;   // a boot always starts
+			as_boot <= ldr_boot_q;
+			as_dep  <= ldr_boot_q ? 3'd0 : 3'd7;
+			as_pos  <= 4'd0;
+			as_tmr  <= AS_DELAY;
 		end else if (as_run && !rst_cpu) begin
 			if (as_tmr != 32'd0)
 				as_tmr <= as_tmr - 32'd1;
 			else begin
 				as_valid <= 1'b1;
 				as_tmr   <= AS_GAP;
-				as_idx   <= as_idx + 4'd1;
-				case (as_idx)
-				4'd0:  as_data <= "F";
+				as_pos   <= as_pos + 4'd1;
+				case (as_pos)
+				4'd0:  as_data <= hexd(dep_reg);
 				4'd1:  as_data <= "R";
-				4'd2:  as_data <= hexd(start_addr[31:28]);
-				4'd3:  as_data <= hexd(start_addr[27:24]);
-				4'd4:  as_data <= hexd(start_addr[23:20]);
-				4'd5:  as_data <= hexd(start_addr[19:16]);
-				4'd6:  as_data <= hexd(start_addr[15:12]);
-				4'd7:  as_data <= hexd(start_addr[11:8]);
-				4'd8:  as_data <= hexd(start_addr[7:4]);
-				4'd9:  as_data <= hexd(start_addr[3:0]);
-				4'd10: as_data <= 8'h0D;
+				4'd2:  as_data <= hexd(dep_val[31:28]);
+				4'd3:  as_data <= hexd(dep_val[27:24]);
+				4'd4:  as_data <= hexd(dep_val[23:20]);
+				4'd5:  as_data <= hexd(dep_val[19:16]);
+				4'd6:  as_data <= hexd(dep_val[15:12]);
+				4'd7:  as_data <= hexd(dep_val[11:8]);
+				4'd8:  as_data <= hexd(dep_val[7:4]);
+				4'd9:  as_data <= hexd(dep_val[3:0]);
+				4'd10: begin
+					as_data <= 8'h0D;
+					if (as_dep != 3'd7) begin   // the next deposit
+						as_dep <= as_dep + 3'd1;
+						as_pos <= 4'd0;
+					end
+				end
 				default: begin
 					as_data <= "G";
 					as_run  <= 1'b0;
@@ -559,10 +711,14 @@ module vax_system #(
 	// instruction and never reaches the program, unless the OSD says it
 	// is a character. The OSD "Halt" entry does the same.
 	wire kbd_ctrlp = kbd_valid && ctrlp_halt && kbd_data == 8'h10;
-	wire urx_ctrlp = urx_valid && uart_console && ctrlp_halt && urx_data == 8'h10;
+	wire urx_ctrlp = urx_valid && ucon && ctrlp_halt && urx_data == 8'h10;
 	initial halt_req = 1'b0;
 	always @(posedge clk)
 		halt_req <= kbd_ctrlp | urx_ctrlp | halt_osd;
+
+	// a report is taken when the autostart is not typing (the UART's own
+	// terminal answers when the UART is a console: these are dropped)
+	assign ans_take = ans_valid && !rst_mem && !as_valid && (ucon || !txf_full);
 
 	always @(posedge clk) begin
 		if (rst_mem) begin
@@ -571,10 +727,13 @@ module vax_system #(
 			urx_p  <= 1'b0;
 		end else begin
 			if (kbd_valid && !kbd_ctrlp) begin kbd_h <= kbd_data; kbd_p <= 1'b1; end
-			if (urx_valid && uart_console && !urx_ctrlp) begin urx_h <= urx_data; urx_p <= 1'b1; end
+			if (urx_valid && ucon && !urx_ctrlp) begin urx_h <= urx_data; urx_p <= 1'b1; end
 
 			if (as_valid && !txf_full) begin
 				txf[txf_wp] <= as_data;
+				txf_wp <= txf_wp + 8'd1;
+			end else if (ans_take && !ucon) begin
+				txf[txf_wp] <= ans_data;
 				txf_wp <= txf_wp + 8'd1;
 			end else if (kbd_p && !txf_full) begin
 				txf[txf_wp] <= kbd_h;
@@ -583,7 +742,7 @@ module vax_system #(
 			end else if (urx_p && !txf_full) begin
 				txf[txf_wp] <= urx_h;
 				txf_wp <= txf_wp + 8'd1;
-				if (!(urx_valid && uart_console && !urx_ctrlp)) urx_p <= 1'b0;
+				if (!(urx_valid && ucon && !urx_ctrlp)) urx_p <= 1'b0;
 			end
 		end
 	end

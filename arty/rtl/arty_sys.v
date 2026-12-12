@@ -457,6 +457,11 @@ module arty_sys #(
 		.rst_cpu    (rst_cpu),
 		.mem_ready  (mem_ready),
 		.rdphase    (2'd1),
+		// no console bootstrap request and no time of year at power-up
+		// (the TODR is set by the loader, tools/mkvmsboot.py)
+		.con_boot   (1'b0),
+		.todr_ld    (1'b0),
+		.todr_val   (32'd0),
 
 		.dma_en     (ldr_hold),
 		.dma_req    (ldr_stb),

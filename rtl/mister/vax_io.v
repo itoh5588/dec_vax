@@ -14,8 +14,13 @@
 //  The PAMM (VAX 8600/8650 System Fault Isolation Manual EK-8600S-MM-004,
 //  M-03) holds a five-bit code for every megabyte of the 1 GB physical
 //  address space, addressed by PA<29:20>: 00-07 array slot, 18-1B ABus
-//  adapter 0-3, 1F non-existent. Software reaches it with the IPRs PAMLOC
-//  (the megabyte, <29:20>) and PAMACC (its code, <4:0>). Processor
+//  adapter 0-3, 1F non-existent. Software reaches it with the IPRs PAMACC
+//  and PAMLOC: a write to PAMACC puts its code (<4:0>) into the entry of
+//  the megabyte its own <29:20> names; a read of PAMACC gives the code of
+//  the megabyte PAMLOC<29:20> selects (VAX Hardware Handbook, volume 1,
+//  figures 10-58 and 10-59: "contains both the address of the location to
+//  be loaded and the data to be stored"; DEC's EDKAX, test 7, writes it
+//  so). Processor
 //  initialization loads it as the console does when it sizes the system:
 //  32 MB as eight 4 MB arrays in slots 0-7, SBIA 0 at 2000 0000 - 21FF FFFF,
 //  everything else 1F. A memory reference goes to its slot's array at the
@@ -210,7 +215,7 @@ module vax_io #(
 
 	always @* begin
 		pw   = 1'b0;
-		pw_a = pamloc;
+		pw_a = id[29:20];	// MTPR PAMACC: the entry it names
 		pw_d = id[4:0];
 		if (walking) begin
 			pw   = 1'b1;
@@ -314,8 +319,13 @@ module vax_io #(
 	assign m_wdat = gnt ? dma_wdat : wdat_r;
 	assign m_sel  = gnt ? dma_sel : sel_r;
 
-	// the answers belong to the reference still on the port (see above)
-	wire live     = stb && stb_r;
+	// the answers belong to the reference in the latch (see above): the
+	// first clock of a reference never takes one, and while the strobe is
+	// down the CPU's side takes none (the aligner gates every answer with
+	// the CPU's strobe). The strobe itself is not looked at here: it can
+	// come out of the MMU's translation buffer in the same clock (mmu.v),
+	// and the answers go up to the CPU's state machine.
+	wire live     = stb_r;
 	wire cpu_mack = !gnt && live && m_ack;
 	wire dma_mack = gnt && dma_stb && m_ack;
 
@@ -334,6 +344,9 @@ module vax_io #(
 	wire        dm_done, dm_nr, dm_busy, dm_rds, dm_idle;
 	wire [63:0] dm_rdat;
 	wire        sb_unjam;
+	wire        sb_fault, sb_pe, sb_wsq, sb_mxt, sb_urd;   // SBI faults
+	wire  [4:0] sb_mid;
+	wire        uba_flt, mba_flt;
 	wire        dm_req;
 	wire  [3:0] dm_fn, dm_msk, dm_msk2;
 	wire [27:0] dm_adr;
@@ -367,6 +380,13 @@ module vax_io #(
 		.nx_err   (nx_err),
 		.nx_rds   (nx_rds),
 		.nx_rdat  (nx_rdat),
+		.sbi_fault(sb_fault),
+		.sbi_pe   (sb_pe),
+		.sbi_wsq  (sb_wsq),
+		.sbi_mxt  (sb_mxt),
+		.sbi_urd  (sb_urd),
+		.sbi_mid  (sb_mid),
+		.nx_flt   (uba_flt | mba_flt),
 		.dm_req   (dm_req),
 		.dm_fn    (dm_fn),
 		.dm_adr   (dm_adr),
@@ -443,6 +463,13 @@ module vax_io #(
 		.nx_rds   (uba_rds),
 		.nx_rdat  (uba_rdat),
 		.sbi_unjam(sb_unjam),
+		.sbi_fault(sb_fault),
+		.sbi_pe   (sb_pe),
+		.sbi_wsq  (sb_wsq),
+		.sbi_mxt  (sb_mxt),
+		.sbi_urd  (sb_urd),
+		.sbi_mid  (sb_mid),
+		.flt      (uba_flt),
 		.dm_req   (uba_dm_req),
 		.dm_fn    (uba_dm_fn),
 		.dm_adr   (uba_dm_adr),
@@ -500,6 +527,13 @@ module vax_io #(
 		.nx_err   (mba_err),
 		.nx_rdat  (mba_rdat),
 		.sbi_unjam(sb_unjam),
+		.sbi_fault(sb_fault),
+		.sbi_pe   (sb_pe),
+		.sbi_wsq  (sb_wsq),
+		.sbi_mxt  (sb_mxt),
+		.sbi_urd  (sb_urd),
+		.sbi_mid  (sb_mid),
+		.flt      (mba_flt),
 		.dm_req   (mba_dm_req),
 		.dm_fn    (mba_dm_fn),
 		.dm_adr   (mba_dm_adr),
@@ -636,8 +670,8 @@ module vax_io #(
 	// (MSTAT2 and MEAR are loaded meanwhile); the MMU keeps it until then
 	assign io_err = live & (nxm_q | sb_err | sb_bad);
 
-	assign rdat = (cpu_mack ? m_rdat : 32'd0) | (stb ? sb_rdat : 32'd0);
-	assign ack  = cpu_mack | (stb & sb_ack & ~sb_bad);
+	assign rdat = (cpu_mack ? m_rdat : 32'd0) | (live ? sb_rdat : 32'd0);
+	assign ack  = cpu_mack | (live & sb_ack & ~sb_bad);
 
 endmodule
 

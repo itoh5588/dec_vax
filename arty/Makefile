@@ -25,8 +25,8 @@ WORK    ?= 43bsd/work
 DISK     = $(WORK)/43bsd-rp07.dsk
 BOOTAOUT = $(WORK)/boot.aout
 
-RVAX   = div.v ucode.v intrpt.v intclk.v constx.v consrx.v console.v mmu.v \
-         argdecode.v alu.v vcache.v decunit.v fpunit.v cpu.v
+RVAX   = div.v ucode.v intrpt.v intclk.v constx.v consrx.v cons86.v console.v mmu.v \
+         argdecode.v alu.v vcache.v decunit.v fpunit.v cmdecode.v cpu.v
 MISTER = vax_uart.v vax_cache.v vax_sbi.v vax_uba.v vax_mba.v vax_rp07.v \
          vax_io.v vax_core.v
 CORE   = $(addprefix $(R)/,$(RVAX)) $(addprefix $(R)/mister/,$(MISTER))

@@ -69,21 +69,36 @@ assign VIDEO_ARY = (!ar) ? 12'd3 : 12'd0;
 //  15      Ctrl+P: 0 = halts the CPU, 1 = goes to the program as a character
 //  16      disk LED: 0 = disk activity, 1 = CPU running
 //  18:17   fault finding: 1 = cache off, 2 = translation buffer off, 3 = both
+//  19      boot device: 0 = DBA0, 1 = DBA1 (RP07 unit 0, 1)
+//  21:20   boot flags (R5): 0 = 0, 1 = 10 (diagnostic supervisor),
+//          2 = 1 (conversational), 3 = 8 (boot block)
+//  22      VMB memory test: 0 = on, 1 = off (R5<7>)
+//  23      terminal: 0 = 8 bits, 1 = 7 bits (the eighth bit is parity)
+//  24      the MiSTer UART: 0 = the console's copy, 1 = the DZ11's line 0
+//  25      the DEUNA on the Unibus: 0 = off, 1 = on (its frames go nowhere
+//          yet: nothing carries them out of the FPGA)
 //  122:121 aspect ratio
 
 `include "build_id.v"
 localparam CONF_STR = {
-	"DEC_VAX;;",
+	"DEC_VAX;UART9600:300:1200:2400:4800:19200:115200;",
 	"-;",
 	"F1,BINEXE,Load Program;",
 	"S0,DSKIMG,RP07 Unit 0;",
 	"S1,DSKIMG,RP07 Unit 1;",
+	"F2,EXE,Boot (VMB.EXE);",
+	"O[19],Boot Device,DBA0,DBA1;",
+	"O[21:20],Boot Flags,0 VMS,10 Diagnostics,1 Conversational,8 Boot block;",
+	"O[22],VMB Memory Test,On,Off;",
 	"O[2:1],Load Address,0x00001000,0x00000000,0x00000200,0x00010000;",
 	"O[3],Start Address,Load address,0x00000200;",
 	"O[4],Autostart,Yes,No;",
 	"-;",
 	"O[6:5],Text Color,Green,Amber,White;",
 	"O[7],Keyboard,US,ES;",
+	"O[23],Terminal,8 bits,7 bits;",
+	"O[24],UART,Console copy,DZ11 line 0;",
+	"O[25],DEUNA,Off,On (no network);",
 	"O[8],UART Console In,Off,On;",
 	"O[15],Ctrl+P,Halts the CPU,Is a character;",
 	"T[14],Halt CPU (Ctrl+P);",
@@ -123,6 +138,7 @@ wire         dk_buff_wr;
 wire   [1:0] img_mounted;
 wire         img_readonly;
 wire  [63:0] img_size;
+wire  [64:0] rtc;           // the time of day, sent once when the core loads
 
 hps_io #(.CONF_STR(CONF_STR), .VDNUM(2)) hps_io
 (
@@ -159,7 +175,8 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(2)) hps_io
 	.sd_buff_din('{dk_buff_din0, dk_buff_din1}),
 	.sd_buff_wr(dk_buff_wr),
 
-	.sdram_sz(sdram_sz)
+	.sdram_sz(sdram_sz),
+	.RTC(rtc)
 );
 
 
@@ -243,6 +260,8 @@ wire        ce_pix, hs, vs, hblank, vblank;
 wire  [7:0] vr, vg, vb;
 wire [15:0] audio;
 wire        led, led_run, disk_act;
+// the DEUNA's frame port: nothing at the other end yet
+wire        eth_tx_req;
 
 vax_system #(.CLK_HZ(50000000), .CPB(`CLKPERBIT), .UART_CPB(434), .CACHEIDX(`CACHEIDX)) vax
 (
@@ -260,9 +279,15 @@ vax_system #(.CLK_HZ(50000000), .CPB(`CLKPERBIT), .UART_CPB(434), .CACHEIDX(`CAC
 	.load_base      (status[2:1]),
 	.start_200      (status[3]),
 	.autostart      (~status[4]),
+	.boot_unit      (status[19]),
+	.boot_r5        ({24'd0, status[22], 2'b00,
+	                  status[21:20] == 2'd1, status[21:20] == 2'd3,
+	                  2'b00, status[21:20] == 2'd2}),
 	.color          (status[6:5]),
 	.kbd_es         (status[7]),
+	.term_7bit      (status[23]),
 	.uart_console   (status[8]),
+	.uart_dz        (status[24]),
 	.ctrlp_halt     (~status[15]),
 	.halt_osd       (hl_go),
 	.selftest_en    (~status[9]),
@@ -270,6 +295,7 @@ vax_system #(.CLK_HZ(50000000), .CPB(`CLKPERBIT), .UART_CPB(434), .CACHEIDX(`CAC
 	.rdphase_sel    (status[13:11]),
 	.diag           (status[18:17]),
 	.sdram_sz       (sdram_sz),
+	.rtc            (rtc),
 
 	.ps2_key        (ps2_key),
 	.uart_rxd       (UART_RXD),
@@ -301,6 +327,19 @@ vax_system #(.CLK_HZ(50000000), .CPB(`CLKPERBIT), .UART_CPB(434), .CACHEIDX(`CAC
 	.img_readonly   (img_readonly),
 	.img_size       (img_size),
 	.disk_active    (disk_act),
+
+	.deuna          (status[25]),
+	.eth_fb_ad      (12'd0),
+	.eth_fb_wd      (8'd0),
+	.eth_fb_we      (1'b0),
+	.eth_fb_rd      (),
+	.eth_tx_req     (eth_tx_req),
+	.eth_tx_len     (),
+	.eth_tx_ack     (eth_tx_req),   // sent at once, to no one
+	.eth_tx_fail    (1'b0),
+	.eth_rx_req     (1'b0),
+	.eth_rx_len     (12'd0),
+	.eth_rx_ack     (),
 
 	.ce_pix         (ce_pix),
 	.hs             (hs),

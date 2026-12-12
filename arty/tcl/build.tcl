@@ -13,8 +13,8 @@ set A      ../../rtl
 set clkmhz 40
 
 set fork {
-  div.v ucode.v intrpt.v intclk.v constx.v consrx.v console.v argdecode.v
-  alu.v vcache.v mmu.v decunit.v fpunit.v cpu.v
+  div.v ucode.v intrpt.v intclk.v constx.v consrx.v cons86.v console.v argdecode.v
+  alu.v vcache.v mmu.v decunit.v fpunit.v cmdecode.v cpu.v
   mister/vax_uart.v mister/vax_cache.v mister/vax_sbi.v mister/vax_uba.v
   mister/vax_mba.v mister/vax_rp07.v mister/vax_io.v mister/vax_core.v
 }

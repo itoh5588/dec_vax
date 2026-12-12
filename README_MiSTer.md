@@ -20,22 +20,29 @@ the 8600 has in hardware (a small decimal unit does their arithmetic,
 [docs/CIS.md](docs/CIS.md)), and the **floating point instructions in all
 four formats, F, D, G and H**, with the octaword instructions and the
 two-byte opcodes (a floating point unit, exactly rounded,
-[docs/FPU.md](docs/FPU.md)); only PDP-11 compatibility mode is missing.
-DEC's **VAX 8600 Diagnostic Supervisor** runs on the core with three of its
-exercisers. In the full-system simulation **EVKAB**, the basic instruction
-exerciser, passes all of its 161 tests, **EVKAC**, the floating point
-exerciser, all of its 98, and **EVKAE**, the privileged architecture
-exerciser, 10 of its 11; the other one needs PDP-11 compatibility mode,
-which the 8600 has and the core does not yet (see *Running the Diagnostic
-Supervisor and EVKAE*, *Running EVKAB* and *Running EVKAC*). On the board,
-the build of 17 November 2026 passes `mmudiag.bin`, `mmutest.bin` (the 51
-tests) and those ten EVKAE tests.
+[docs/FPU.md](docs/FPU.md)) - and so is **PDP-11 compatibility mode**,
+which the 8600 has ([docs/CMODE.md](docs/CMODE.md)).
+DEC's **VAX 8600 Diagnostic Supervisor** boots on the core from an RP07
+disk image and runs its four exercisers from it: **EVKAB**, the basic
+instruction exerciser, passes all of its 161 tests, **EVKAC**, the floating
+point exerciser, all of its 98, **EVKAD**, the compatibility mode
+exerciser, all of its 4, and **EVKAE**, the privileged architecture
+exerciser, all of its 11 (see *Running the Diagnostic Supervisor and
+EVKAE*, *Running EVKAB*, *Running EVKAC* and *Running EVKAD*). On the board,
+the build of 24 November 2026 boots the supervisor from the disk and passes
+all four in full (EVKAB and EVKAC without QUICK), and the build of 29
+November all 74 tests of `mmutest.bin`.
 The 8600's **I/O side** is there too: the physical address memory map,
 SBIA 0 with its interrupts and DMA, the 8600's machine checks, an **RH780
 Massbus adapter with two RP07 disks** whose contents are disk images on the
 SD card, mounted from the OSD, and a **DW780 Unibus adapter**, with no
-devices on its Unibus yet ([docs/IO.md](docs/IO.md)). OpenVMS cannot run
-yet: nothing boots it from the disk (VMB, milestone 9).
+devices on its Unibus yet ([docs/IO.md](docs/IO.md)). The OSD boots a
+disk as the 8600's console does, through DEC's VMB (*Booting from a disk:
+VMB*): **NetBSD 11.0** (*Booting NetBSD*) and **OpenVMS VAX 7.3**, the last
+VMS for the 8600 (*Booting OpenVMS*), boot from an RP07 on the board.
+So do **4.3BSD**, booted with its own /boot as the 8600's console booted
+it, and **VAX/VMS V4.6**, the systems Akio Itoh's Arty S7 port of the core
+boots (*Booting 4.3BSD*, *Booting VAX/VMS V4.6*).
 See *What is missing*, and [ROADMAP.md](ROADMAP.md) for the plan.
 
 ```
@@ -56,14 +63,19 @@ See *What is missing*, and [ROADMAP.md](ROADMAP.md) for the plan.
 | Memory management | `rtl/mmu.v` | 8600 translation buffer, page table walk, protection ([docs/MMU.md](docs/MMU.md)) |
 | Decimal unit | `rtl/decunit.v` | Packed decimal arithmetic for the decimal string instructions ([docs/CIS.md](docs/CIS.md)) |
 | Floating point unit | `rtl/fpunit.v` | F, D, G and H floating point, exactly rounded ([docs/FPU.md](docs/FPU.md)) |
+| Compatibility mode | `rtl/cmdecode.v` | PDP-11 instruction decode; the operands in `cpu.v`, the operations in microcode ([docs/CMODE.md](docs/CMODE.md)) |
 | Cache | `rtl/mister/vax_cache.v` | 16 KB, M10K block RAM |
 | Memory | `rtl/mister/vax_sdram.v` | 32 MB on the MiSTer SDRAM module |
 | MBox and SBIA | `rtl/mister/vax_io.v`, `vax_sbi.v` | Physical address memory map, SBIA 0, machine checks, DMA ([docs/IO.md](docs/IO.md)) |
 | Massbus | `rtl/mister/vax_mba.v`, `vax_rp07.v` | RH780 at TR 8, two RP07 disks on SD card images |
-| Unibus | `rtl/mister/vax_uba.v` | DW780 at TR 3: map, data paths, Unibus interrupts; no devices yet |
+| Unibus | `rtl/mister/vax_uba.v` | DW780 at TR 3: map, data paths, Unibus interrupts |
+| Terminal lines | `rtl/mister/vax_dz11.v` | DZ11 on the Unibus (760100): eight lines, line 0 on the MiSTer UART (OSD) |
+| Ethernet | `rtl/mister/vax_deuna.v` | DEUNA on the Unibus (774510), on with the OSD; its frames do not leave the FPGA yet |
+| Console registers | `rtl/cons86.v` | The 8600's RXCS, RXDB, TXCS, TXDB: four lines, the logical console |
+| Time of year | `rtl/mister/vax_toy.v` | TODR from MiSTer's real-time clock at power-up |
 | Bus | `rtl/mister/vax_core.v` | CPU, memory and I/O put together |
 | Power-on test | `rtl/mister/vax_selftest.v`, `vax_msg.v` | Memory test and banner |
-| Console terminal | `rtl/mister/vt_term.v`, `vt_font.v` | 80x30, VT100 subset |
+| Console terminal | `rtl/mister/vt_term.v`, `vt_font.v` | 80x30 VT100: scrolling region, origin, autowrap, tab stops, cursor key and keypad modes, the VT100's reports; VT102 insert/delete line |
 | Keyboard | `rtl/mister/vax_kbd.v` | USB keyboard, US or ES layout |
 | Serial | `rtl/mister/vax_uart.v` | Internal console line and the MiSTer UART |
 | Integration | `rtl/mister/vax_system.v`, `dec_vax.sv` | Loader, autostart, `emu` top level |
@@ -73,12 +85,41 @@ See *What is missing*, and [ROADMAP.md](ROADMAP.md) for the plan.
 Two different things are both called "the console" on a VAX, and the core has
 both.
 
-**The console serial line.** On a real VAX-11/780 the operator's terminal hangs
-off the console subsystem and the CPU reaches it through four internal
-processor registers: `RXCS` (20h), `RXDB` (21h), `TXCS` (22h) and `TXDB` (23h),
-with SCB vectors F8h and FCh. r-vax implements exactly that in `consrx.v` and
-`constx.v`, as a real 8N1 serial line inside the FPGA. Software that runs on
-the core - including EVKAA - talks to this and nothing else.
+**The console serial line.** On a real VAX the operator's terminal hangs off
+the console subsystem and the CPU reaches it through four internal processor
+registers: `RXCS` (20h), `RXDB` (21h), `TXCS` (22h) and `TXDB` (23h), with SCB
+vectors F8h and FCh. r-vax implements the VAX-11/780's form of them in
+`consrx.v` and `constx.v`, as a real 8N1 serial line inside the FPGA. Software
+that runs on the core - including EVKAA - talks to this and nothing else.
+
+The 8600's console puts four lines behind the same registers (*VAX Hardware
+Handbook*, volume 1, 1986, chapter 10): the console terminal, the remote
+services port, the environmental monitoring module (EMM) and the *logical
+console*. `TXCS<19:16>` enables lines (written with `TXCS<15>` set),
+`TXCS<11:8>` names the line that is ready for the next byte, and every byte in
+`RXDB` comes with its line's number in `RXDB<11:8>`. `rtl/cons86.v` builds
+that around r-vax's serial line, which is the console terminal; the remote
+port has no modem and there is no EMM (both take bytes and drop them), and
+the logical console answers what the CPU asks the console program: the
+microcode version, the memory array configuration (the 32 MB as two
+16 MB arrays, in slots 1 and 2), the COLD and WARM flags,
+the snapshot files, a reboot (the CPU halts; boot it again from the OSD).
+A write to the 8600's CRBT register reboots the console itself: it prints
+`?Console Reboot Initiated`, serves no line for 2 s while TODR stands still
+(the console program is what advances it), and when it is back it says so
+through the logical console (40), as DEC's EDKAX checks (test 4); VMS does
+it when TODR has not moved for a minute and a half.
+Programs that never touch the mask, like VMB, see the console terminal
+alone, as on the 8600. A mask of 0
+leaves no line: `TXCS<11:8>` reads F, "no lines currently enabled", with the
+ready bit set and an interrupt if it is enabled. VMS's console driver stops
+the line that way when it has nothing more to print and writes a new mask
+only while the ready bit is set (otherwise it leaves that to its interrupt
+routine): with the ready bit clear the core kept VMS from printing anything
+after its first messages (`tests/mmu/t67_txidle.s` checks the console's
+side of it). DEC's
+bootstrap for the Diagnostic Supervisor, DIAGBOOT, asks for the microcode
+version before anything else, and waits for the answer for ever.
 
 In this port the line runs at one bit per 17 clocks, about 2.9 Mbaud. It never
 leaves the FPGA, so the usual 9600 or 115200 baud would only make the screen
@@ -107,7 +148,50 @@ are the single letters in the table below.
 What the terminal on the screen adds is only the display and the keyboard: an
 80x30 VT100-subset terminal (`vt_term.v`) decodes the serial line and draws it,
 and `vax_kbd.v` turns USB keystrokes back into characters. The CPU cannot tell
-the difference between that and a real VT100 on a 25-pin plug.
+the difference between that and a real VT100 on a 25-pin plug: the terminal
+also answers what a VT100 answers - its device attributes for `ESC [ c` and
+`ESC Z` (`ESC [ ? 1 ; 0 c`, a VT100 without options: VMS's login asks for
+them to learn the terminal type, and without an answer its screen editors
+refuse the terminal), its status for `ESC [ 5 n` and the cursor position for
+`ESC [ 6 n`. When the MiSTer UART is a console too (OSD), the terminal at its
+other end answers instead, and the screen keeps quiet.
+
+The screen editors and full-screen programs of the systems the core runs -
+`vi` on 4.3BSD and NetBSD, EDT and EVE on VMS - drive a VT100 with what a
+VT100 has, and the terminal has that too: the scrolling region (DECSTBM,
+`ESC [ t;b r`), which they scroll and insert and delete lines with, origin
+mode (DECOM), autowrap on or off (DECAWM), settable tab stops (HTS, TBC),
+and the cursor key and keypad application modes (DECCKM, DECKPAM), in which
+the keyboard sends what a VT100's cursor keys and keypad send there:
+`ESC O A`..`ESC O D` for the cursor keys, and for the keypad the VT100's
+own keypad, which EDT's keypad editing is made of - the digits, `.` and
+Enter as `ESC O p`..`ESC O y`, `ESC O n`, `ESC O M`; the PC keypad's right
+column, `-` and `+`, as the VT100's `-` and `,`; its top row, NumLock, `/`
+and `*`, as PF1, PF2 and PF3, which F1-F3 also are (and F4 is PF4). From
+the VT102 it also inserts and deletes lines (`ESC [ n L`, `ESC [ n M`).
+Movements inside and outside the region are DEC's: `ESC [ A` and `ESC [ B`
+stop at a margin only when the cursor starts inside the region. Not there:
+inserting and deleting characters (VT102), double width and height lines,
+132 columns, smooth scrolling, the reverse screen. `sim/term_test.py`
+checks all of it against pyte's VT100, corrected where pyte is not DEC's
+VT100 (the comments there say where).
+
+**The time of year.** The 8600's time-of-year clock, TODR, lives in its
+console subsystem and runs on a battery, so an operating system finds the
+time it left there when the machine is switched on again. The core has no
+battery; MiSTer sends the time of day when the core is loaded (from the
+network or an RTC board), and `vax_toy.v` puts it into TODR once, the way
+VMS keeps it: hundredths of a second since 1 January 00:00, plus
+10000000 (hex). NetBSD reads TODR the same way, and the reference
+simulator's 8600 sets it so too. Without a time from MiSTer TODR starts at
+0, as after a failed battery, and VMS asks for the date when it boots. An
+OSD reset leaves TODR alone. VMS also keeps, on its system disk, the TODR
+of the last time it set the clock, and when TODR is more than a day behind
+that it asks too (`PLEASE ENTER DATE AND TIME (DD-MMM-YYYY  HH:MM)`): with
+a time from MiSTer that happens only in a new year, as TODR counts from
+1 January here, where a real 8600's ran on through the year's end. While
+the console reboots (CRBT, above) TODR stands still, and then has the time
+again, as the 8600's console program takes it from its TOY clock.
 
 ## How the bus and the I/O adapters are built
 
@@ -122,7 +206,8 @@ cpu ── vcache ── mmu ── vax_io (MBox) ──┬── memory: vax_ca
      (aligner)                          │       ^ DMA
                                         ├── SBIA 0 ── SBI ──┬── TR 8: RH780 ── Massbus ── RP07 0, 1
                                         │                   │                  (images on the SD card)
-                                        │                   └── TR 3: DW780 ── Unibus (no devices yet)
+                                        │                   └── TR 3: DW780 ── Unibus ──┬── DZ11
+                                        │                                               └── DEUNA
                                         └── nothing: non-existent memory (machine check)
 ```
 
@@ -157,8 +242,16 @@ cpu ── vcache ── mmu ── vax_io (MBox) ──┬── memory: vax_ca
   on BR4 (SCB 10C): its registers, the CPU's references to the Unibus, the
   map registers and the direct and buffered data paths for the DMA of
   Unibus devices, the Unibus's interrupts through its vector registers.
-  There are no devices on its Unibus yet; the CPU test bench has a test
-  device there.
+
+* **`vax_dz11.v`** is a DZ11 on that Unibus, at 760100 with vectors 300
+  and 304 on BR5: eight terminal lines, line 0 a real one on the MiSTer
+  UART (see *A second terminal: the DZ11*). The CPU test bench adds a
+  Unibus test device of its own.
+
+* **`vax_deuna.v`** is a DEUNA, DEC's Unibus Ethernet port, at 774510 with
+  vector 120 on BR5, when the OSD's *DEUNA* is on: its rings and buffers
+  in VAX memory through the DW780's map, by DMA. Its frames do not leave
+  the FPGA yet (see *Ethernet: the DEUNA*).
 
 All of it is described, with the DEC documents it follows, in
 [docs/IO.md](docs/IO.md).
@@ -212,6 +305,148 @@ speed, not a memory problem. For scale, a real VAX-11/780 is 1 VUP, roughly
 The cache size is the `CACHEIDX` macro in `files.qip` (10 = 1024 lines = 16 KB).
 The device has 553 M10K blocks and the whole core uses about 70, so there is
 room to go much larger if it ever pays off.
+
+**The instruction buffer.** r-vax took the instruction stream a byte a
+clock out of one longword, and fetched the next longword only when the
+stream got to it: an aligned read through the aligner, the MMU and the
+cache, some six clocks each time, a fifth of all the clocks of 4.3BSD's
+boot. The 8600's I-box keeps eight bytes of the stream ahead, prefetched
+while the rest of the CPU works (*VAX Hardware Handbook*, Volume 2, 1986,
+chapter 3: "an 8-byte buffer that stores a copy of the bytes fetched from
+memory"). `cpu.v` does that now: while its state machine does not use the
+bus, it reads the longword after the instruction buffer's, so the buffer
+and the prefetched longword are the eight bytes, and the stream takes the
+next longword from there in a clock. A displacement (byte, word or
+longword: the modes A-F, and PC-relative operands) that is all in those
+eight bytes is taken in one clock instead of a byte a clock. A prefetch
+the MMU refuses or the MBox cannot complete is dropped: the stream's own
+fetch takes the fault or the machine check if it ever gets there. What is
+prefetched is dropped when microcode writes the PC (branches, REI,
+exceptions, interrupts), when the CPU writes into that longword, and at a
+halt; an MTPR waits until no prefetch is on the bus, since the MMU's
+registers and translation buffer must not change under one, and drops it
+too.
+
+| | Clocks | CPI |
+|---|---|---|
+| `bench.bin` loop (20 000 passes), one-longword buffer | 2 968 430 | 36.2 |
+| the same, with the prefetch | 2 624 189 | 32.0 |
+| the same, with the prefetch and displacements at once | 2 439 843 | 29.7 |
+| 4.3BSD's boot to `Changing root device`, one-longword buffer | 265.9 million | 46.7 |
+| the same, with both | 229.0 million | 39.5 |
+| VAX/VMS V4.6's boot to the first `job terminated`, one-longword buffer | 760.2 million | |
+| the same, with both | 683.9 million | |
+
+(Part of VMS's boot is idle time - its NULL process waiting for the disk
+and the clock - which a faster CPU does not shorten.
+`STATEPROF=1` on the full-system simulation prints the clocks spent in
+each state of the CPU's state machine: the instruction fetch went from 20 %
+of 4.3BSD's boot clocks to 12 %, the displacements from 8.5 % to 3.9 %.)
+
+**References in three clocks.** On its way to the cache a reference went
+through the aligner (`vcache.v`), which took the CPU's strobe into a
+register and the acknowledge into another, and, with mapping on, through
+the MMU, which looked a translation buffer hit up in two more clocks: a read
+that hit the cache took seven clocks from the CPU's strobe to its data. A
+reference inside one longword - nearly every one - now goes straight
+through the aligner, in the clock the CPU raises its strobe, and its answer
+straight back. The MMU reads its translation buffer in every clock at the
+address on the bus, which while the bus is idle is the one the CPU has set
+up for its next reference, so a hit goes on in that same clock too
+(*docs/MMU.md*), and the MBox's latch qualifies the answers with its own
+strobe alone (*docs/IO.md*). A read that hits the cache is three clocks
+from strobe to data now, mapping on or off (four when the translation
+buffer has to be read for its page first). A reference that crosses a
+longword still takes the aligner's state machine, a cycle for each
+longword.
+
+**Microcode steps back to back.** A microcode step was two clocks: PREEXEC
+selected its ALU operands, EXEC ran the ALU, stored the result and chose the
+next step. The step RAM's word now goes through two stages (`ucode.v`):
+PREEXEC also reads the step after the one it selects, and while a step
+executes, the next one's operands are selected in the same clock and it
+executes in the very next - when that is safe: the step goes on in
+sequence (no goto, no memory, register or IPR reference, not the
+instruction's last), the next one reads nothing this one writes, and
+neither is a MUL or a DIV, which take several clocks. All of that is known
+from the two words, before the ALU has a result, so the ALU's paths are not
+longer for it. (The divider in `alu.v` now runs for a DIV step only; it was
+started at every step, which worked only because the ALU's strobe dropped
+between steps.)
+
+**Operand specifiers and write backs in fewer clocks.** The operand
+specifiers had become 40 % of the clocks of 4.3BSD's boot, 15.5 million of
+them in 80 million clocks: a literal or register operand took three states
+(ASETUP, ARG_READ, ARGEND), a branch's displacement seven or eight, an
+immediate operand eighteen, since it was read through memory as `(PC)+`.
+Now ASETUP does a literal or register operand all at once - its value
+straight into its argument slot, or the register as a write operand's
+location - and reads the next operand's directive in the same clock.
+ARG_GETBWL computes the address of a displacement operand (not deferred,
+PC-relative ones too), a register deferred or an absolute one in the clock
+it takes the displacement out of the instruction buffer: an address or
+write operand is done there, a read goes straight on to ARG_READ. An
+immediate operand of up to a longword comes out of the instruction buffer
+as a displacement does. And ENDINST writes a register operand back in its
+own clock, and ends the instruction in it too when nothing else is left,
+where it went through S_WREG and a second ENDINST. (The instruction buffer
+takes an absolute address or an immediate as it takes a displacement, so
+the VIBASAV of a machine check frame can be a longword further on than it
+was; `tests/mmu/t47_sbia.s` expects that.)
+
+**The instruction stream and the microcode, more of it at once.** Three
+things still went through a state they did not need:
+
+* When the last byte of the instruction buffer's longword was taken, the
+  next one was not in the buffer, and the state that wanted it went through
+  S_FILLUP, which took the prefetched longword, and tried again. Now the
+  buffer moves on to the prefetched longword in the clock its last byte is
+  taken (S_FETCH, ASETUP, ARG_GETBWL), as it did for a displacement; and if
+  PC has run into the prefetched longword before it was back, ARG_GETBWL
+  takes a displacement, an immediate or an absolute address out of it,
+  making it the buffer in the same clock.
+* An instruction's first microcode step came through PREEXEC after the
+  operands, although S_DECODE had read its word: its operands are now
+  selected in the clock the last operand is done (ARGEND, or the one-clock
+  ASETUP), unless it reads what that operand puts away then.
+* A step with a conditional goto went to PREEXEC whether the goto was
+  taken or not, and three times in four it was not. It is taken to be not
+  taken now: the next step's operands are selected anyway, and only if the
+  goto is taken does PREEXEC select those of the step it goes to. (That is
+  the one place where the ALU's result decides the next state.)
+
+| | Clocks | CPI |
+|---|---|---|
+| `bench.bin` loop (20 000 passes), with the instruction buffer (above) | 2 439 843 | 29.7 |
+| the same, references in three clocks | 2 297 461 | 28.0 |
+| the same, and microcode steps back to back | 2 274 455 | 27.7 |
+| the same, and the operand specifiers and write backs | 1 839 026 | 22.2 |
+| the same, and the instruction stream and the microcode | 1 712 538 | 20.8 |
+| 4.3BSD's boot to `Changing root device`, with the instruction buffer | 229.0 million | 39.5 |
+| the same, references in three clocks | 206.6 million | 35.6 |
+| the same, and microcode steps back to back | 196.9 million | 33.8 |
+| the same, and the operand specifiers and write backs | 157.0 million | 26.0 |
+| the same, and the instruction stream and the microcode | 140.2 million | 22.5 |
+| VAX/VMS V4.6's boot to the first `job terminated`, with the instruction buffer | 683.9 million | |
+| the same, references in three clocks and steps back to back | 580.0 million | |
+| the same, and the operand specifiers and write backs | 516.0 million | |
+| the same, and the instruction stream and the microcode | 481.0 million | |
+
+(The 4.3BSD figures, here and in the table above, are the clocks the CPU
+ran until the message appeared; they used to include the simulation's
+tail after it. `bench.bin`'s cell is not longword aligned, so its two MOVLs
+still take two cycles each through the aligner's state machine, and its
+instructions have one or two microcode steps. On 4.3BSD's boot, 1.27 MIPS
+at 50 MHz became 1.48 with the references in three clocks and the steps
+back to back: the clocks spent waiting for references (S_FILLUP,
+S_READMEM, S_READMEM2, S_WRITEMEM, S_WRITEMEM2) went from 60.0 to 37.2
+million, the PREEXECs from 31.7 to 21.4 million. With the operand
+specifiers and write backs, 1.92: the specifiers' own states (ASETUP,
+ARG_GETBWL, ARG_ADDTO, ARG_INDIR, ARG_READ, ARGEND) went from 68.7 to 38.1
+million clocks and the write backs' (ENDINST, S_WREG) from 22.2 to 11.6
+million. With the instruction stream and the microcode, 2.22: S_FILLUP
+went from 18.8 to 14.2 million clocks and PREEXEC from 24.9 to 13.0
+million.)
 
 ## Memory: the SDRAM module
 
@@ -440,12 +675,19 @@ microseconds *before* that reset, and the reset wiped the start of the banner:
 |---|---|
 | Load Program | Loads a `.BIN`/`.EXE` image into RAM at *Load Address*. The CPU is held in reset while loading, and that reset initializes it (see below), whatever was running |
 | RP07 Unit 0, RP07 Unit 1 | Mount a disk image (`.dsk`, `.img`) on the RP07 at Massbus unit 0 or 1 (see *Disks*) |
+| Boot (VMB.EXE) | Boots a disk as the 8600 console does: loads DEC's primary bootstrap, `VMB.EXE`, at 200h and starts it with the boot device in R0-R5 (see *Booting from a disk: VMB*) |
+| Boot Device | The RP07 *Boot* starts from: DBA0 (unit 0, default) or DBA1 |
+| Boot Flags | R5 for VMB: `0` VMS (default), `10` the Diagnostic Supervisor, `1` conversational (VMS's `SYSBOOT>`), `8` the disk's boot block |
+| VMB Memory Test | *On* (default): VMB tests the memory first, as on an 8600. *Off* sets R5<7> and skips it |
 | Load Address | `0x00001000` (default), `0x00000000`, `0x00000200`, `0x00010000` |
 | Start Address | *Load address*, or `0x00000200` - DEC stand-alone diagnostics load at 0 and start at 200h |
-| Autostart | After a load, types `FR<start address><CR>G` into the monitor |
+| Autostart | After a load, types `FR<start address><CR>G` into the monitor (*Boot* always starts, whatever this says) |
 | Text Color | Green / Amber / White phosphor |
 | Keyboard | US or ES (Spanish) layout |
-| UART Console In | Also accept keystrokes from `/dev/ttyS1`. Output always goes there |
+| Terminal | *8 bits* (default), or *7 bits*: the terminal takes the eighth bit of each character it gets for parity and shows the character without it, as a VT100 set to 7 bits does. 4.3BSD needs it (*Booting 4.3BSD*). The MiSTer UART gets the same |
+| UART | *Console copy* (default): the console's output goes to the MiSTer UART (`/dev/ttyS1`) too, at 115200 baud. *DZ11 line 0*: the UART is the DZ11's line 0 instead, a second terminal line (*A second terminal: the DZ11*) |
+| UART Console In | With *Console copy*: also accept keystrokes from `/dev/ttyS1` |
+| DEUNA | *Off* (default): no DEUNA on the Unibus. *On (no network)*: a DEUNA at 774510 that the systems find and use, on a segment of its own: what it sends reaches no one, nothing comes in (*Ethernet: the DEUNA*) |
 | Power-on Memory Test | On by default |
 | SDRAM Read Phase | *Calibrated* (default) uses what the memory test found; *Force 0..3* overrides it, for diagnosis only |
 | Run Memory Test | Runs it again now. **This clears the first 64 KB of RAM** |
@@ -480,8 +722,653 @@ with *RP07 Unit 0* / *RP07 Unit 1* in the OSD:
   5 to 46 ms a seek. If the SD card is slower than the platter, a sector
   waits for its data.
 
-Nothing boots from the disks yet (VMB, ROADMAP milestone 9): for now they are
-for programs and diagnostics that drive the RH780 themselves.
+### Booting from a disk: VMB
+
+A VAX 8600 boots a disk with DEC's primary bootstrap, VMB.EXE: the console
+loads it into memory and starts it with the boot device in the registers.
+The 8600's console reads VMB from its own RL02; here it comes from the SD
+card. *Boot (VMB.EXE)* in the OSD loads the file at 200h and types into the
+monitor what the 8600 console's boot command procedures deposit for a
+Massbus disk (*VAX 8600 Systems Operations Guide*, EK-V8600-OG, chapter 3):
+R0 = 0, the device type; R1 = 8, the RH780's TR (SBIA 0 in <7:4>); R2 and
+R3 = the drive's unit (*Boot Device*); R4 = 0; R5 = the boot flags (*Boot
+Flags*, plus R5<7> when *VMB Memory Test* is off); SP = 200; then the PC
+and `G`:
+
+```
+>0R00000000 00000000
+>1R00000000 00000008
+>2R00000000 00000000
+>3R00000000 00000000
+>4R00000000 00000000
+>5R00000000 00000090
+>ER00000000 00000200
+>FR00000000 00000200
+>G
+```
+
+VMB.EXE is DEC software and does not come with the core. It is on VMS
+distribution and console media, and the reference simulator comes with a
+copy (`vmb.exe`); put it anywhere on the SD card and select it with *Boot*.
+A disk with nothing VMB can boot gives `%BOOT-F-Unable to locate BOOT file`
+and halt code 6.
+
+The boot flags: `0` boots VMS (`[SYS0.SYSEXE]SYSBOOT.EXE`), `10` the
+Diagnostic Supervisor (`[SYSMAINT]DIAGBOOT.EXE`), `1` VMS conversationally
+(the `SYSBOOT>` prompt), `8` the disk's boot block, logical block 0, which
+is how other systems' bootstraps are started. With *VMB Memory Test* on,
+VMB first tests all 32 MB, as on an 8600, which takes a while at the core's
+speed; off skips it.
+
+**The Diagnostic Supervisor from a disk.** `VAX_MINIMUM_DIAGS.dsk` is a
+Files-11 volume with the 8600 Diagnostic Supervisor and its exercisers.
+Mount it as it is on *RP07 Unit 0* (a file smaller than an RP07 is fine),
+set *Boot Flags* `10 Diagnostics` (*Boot Device* `DBA0`) and select
+`vmb.exe` with *Boot*. VMB loads the supervisor's bootstrap, DIAGBOOT,
+which asks the console for the microcode version through the logical
+console (*Which console is this?*) and loads the supervisor; then the
+supervisor can load its programs from the same disk. The `DS>` prompt comes
+some 5 seconds after the `G`. Most of that is the supervisor asking the
+terminal what it is (`ESC Z`, `ESC [ c`, Ctrl+E) and giving it 1.05 s to
+answer each; the on-screen terminal answers the first two as a VT100 does
+(the reference simulator's console answers none), and the three sequences
+draw nothing. Then, as on the reference simulator, with the day and time
+from TODR (*The time of year*) and the supervisor's own year:
+
+```
+DIAGNOSTIC SUPERVISOR.  ZZ-EDSAA-10.10-312  27-NOV-1987 10:00:05
+DS> ATTACH KA86 ABUS KA0 yes yes 0 0
+DS> ATTACH RH780 ABUS RH0 8 5
+DS> ATTACH RP07 RH0 DRA0
+DS> SET LOAD DRA0:[SYSMAINT]
+DS> SELECT KA0
+DS> LOAD EVKAE
+DS> START/TEST:1:2
+```
+
+(The supervisor calls the RP07 `DRA0`, VMS calls it `DBA0`.) That replaces
+the memory images of *Running the Diagnostic Supervisor and EVKAE*: the
+exercisers are loaded from the disk, as on an 8600.
+
+The first board test of this stopped after the `G`, with nothing more on the
+screen: DIAGBOOT sets TXCS to the logical console alone and waits for
+`TXCS<11:8>` to say that line is ready, and the core's console registers
+were still the 780's, which have no lines; VMB prints nothing when all goes
+well. With the 8600's registers (`rtl/cons86.v`) the simulation boots the
+supervisor from the disk to `DS>` on the RTL: VMB reads the same blocks of
+the disk as on the reference simulator, DIAGBOOT gets its answer, and
+`DS>` comes 264 million clocks (5.3 s) after VMB starts. The next command
+that reads the disk, `LOAD EVKAE`, then said `%RMS-F-RER, file read error`:
+when the supervisor starts it checks the RH780 in maintenance mode (CR = C,
+interrupt enable too) and leaves that mode by writing CR = 1, INIT; the
+core's RH780 kept maintenance mode through the INIT, and with the Massbus
+detached every drive register read came back from the adapter, not from
+the RP07 (`docs/IO.md`, the RH780's CR). Now INIT writes CR's other bits
+too, and the session above, from the OSD's *Boot* to EVKAE's tests 1 and
+2 loaded from the disk, runs in the full-system simulation as on the
+reference simulator, and on the board (the build of 21 November 2026).
+
+### Booting NetBSD
+
+NetBSD/vax 11.0 (July 2026) still supports the 8600: its GENERIC kernel
+has `options VAX8600`, the ABus, the SBI, the DW780, the RH780 and its
+disks. It boots from an RP07 the way an 8600 boots anything that is not
+VMS: VMB with *Boot Flags* `8 Boot block` reads logical block 0, NetBSD's
+boot block, which reads the rest of itself through VMB's I/O routine and
+loads `/boot`; `/boot` reads the kernel with its own RH780 driver.
+
+**The disk image.** NetBSD's install ISO (`NetBSD-11.0-vax.iso`, from
+NetBSD's site) does not boot on the 11/780 and 8600 models of the
+reference simulator - its `/boot` corrupts the kernel it reads from the
+CD there (port-vax, March 2024) - so the installation is done on its
+MicroVAX 3900 model and the result moved to an RP07:
+
+```
+python3 tools/netbsd/mkimage.py NetBSD-11.0-vax.iso netbsd-rp07.dsk
+```
+
+does it all in about five minutes: it installs base, etc, kern-GENERIC,
+man, misc and text on an RA92 whose label has the RP07's geometry (an
+MSCP disk is addressed by block number, so its first 1 008 000 blocks are
+an RP07 image as they are: `a` = root, 460 MB, FFS; `b` = swap, 32 MB),
+with NetBSD's boot block, an `fstab` for `hp0` and an `rc.conf` without
+the network daemons; cuts the image to the RP07's size; puts two fixes
+into the kernel (`tools/netbsd/nbpatch.py`, below); and boots it once on
+the reference simulator's 8600 from an RP07, to the login prompt and a
+clean `shutdown -h`. It needs the reference simulator's MicroVAX 3900 and
+VAX 8600 models and Python's `pexpect`. The image is NetBSD (BSD licence),
+so it can be passed around; `.gitignore` keeps disk images out of the
+repository.
+
+**Two bugs in NetBSD.** As released, NetBSD 11.0 cannot use a Massbus
+disk on any VAX: both bugs are in its source and were found running its
+kernel on the reference simulator's 8600, and `nbpatch.py` fixes each with
+an instruction sequence of the same length in the kernel:
+
+* `hp.c`, `hpattach()` reads a disk's label through partition `a` of the
+  label it has just made up, in which only partition `c` has a size, so
+  the read is out of bounds: every RP07 attaches with "I/O error" and no
+  label, and the root file system cannot be mounted. The fix reads it
+  through partition `c`.
+* `disksubr.c`, `disk_reallymapin()` takes the PTE of a buffer in user
+  space (raw I/O, such as `fsck` on `/dev/rhp0a` at every boot) from the
+  process's page table indexed with the buffer's byte address instead of
+  its page number: the kernel faults ("SEGV in kernel"). The fix indexes
+  with the page number.
+
+**What NetBSD found in the core.** The first boot on the RTL went as on
+the reference simulator up to the RP07s: `hp0` attached, but reading the
+label of `hp1`, a drive with no image (off line), the kernel panicked in
+the RH780's interrupt routine. The read gets UNS from the drive, ATA at
+once, and the adapter a missed transfer; NetBSD's interrupt routine writes
+SR back to clear it and then clears the drive's attention in AS. The
+core's RH780 kept SR<16>, attention, as a latch that only a write of 1
+cleared, so it stayed set after AS was cleared and interrupted again with
+no transfer queued, which NetBSD does not expect. The RH780's technical
+description (table 3-6) gives SR<16> no way to clear but the ATTN line
+going down; now SR<16> is the ATTN line, the drives' ATA bits
+(`rtl/mister/vax_mba.v`, `docs/IO.md`; t51 and t52 expect it).
+
+Then the kernel stopped after "WARNING: system needs entropy": the
+CPU went round the 24-round loop of `keccakf1600`, the hash of the entropy
+pool, for ever, because every clock interrupt overwrote the pointer that
+ends it, a local variable. NetBSD runs a soft interrupt as a process of its
+own: the interrupt switches to it with SVPCTX, LDPCTX and REI, and when it
+is done the soft interrupt gives the CPU back with LDPCTX and REI on its own
+kernel stack. The VAX Architecture Reference Manual leaves LDPCTX on the
+kernel stack undefined; its operation text saves SP in ISP first, and the
+core did that, so ISP pointed into the soft interrupt's stack and the next
+interrupt, which runs on the interrupt stack, wrote over the next soft
+interrupt's variables. The reference simulator saves SP in ISP only when
+LDPCTX runs on the interrupt stack, and so does the core now
+(`rtl/ucode.def`, `docs/MMU.md`, `tests/mmu/t65_ldpks.s`).
+
+Then the kernel mounted the root file system and started `init`, which
+took an access-control violation for every relocation its dynamic linker
+applied to the C library: each ADDL2 R2,(R1) that relocates a word left
+the CPU's write intent flag set, and the next instruction fetch, from the
+linker's read-only text, went out with it. The flag is now set for the
+read of a modify operand alone (`rtl/cpu.v`, `docs/MMU.md`,
+`tests/mmu/t66_acvmod.s`).
+
+**On the core.** Copy the image to the SD card (`games/DEC_VAX`), and in
+the OSD: *RP07 Unit 0* = the image, *Boot Device* `DBA0`, *Boot Flags*
+`8 Boot block`, *VMB Memory Test* `Off` (or `On`, a little slower), then
+*Boot (VMB.EXE)*. After VMB, NetBSD's boot program counts 5 seconds down
+(a key gives its `>` prompt: `boot netbsd -s` boots single user), loads the
+kernel (some 4 MB, at the RP07's own speed), and the kernel finds the
+machine:
+
+```
+>> NetBSD/vax boot [1.12 (Thu Jul 30 15:23:12 UTC 2026)] <<
+>> Press any key to abort autoboot  5
+...
+NetBSD 11.0 (GENERIC) #0: Thu Jul 30 15:23:12 UTC 2026
+VAX 8600
+total memory = 32764 KB
+mainbus0 (root)
+cpu0 at mainbus0: KA860, S/N 1234, Rev. G, manufactured in Unknown.
+cpu0: no FPA
+abus0 at mainbus0
+sbi1 at abus0: SBIA Rev. 0, base address 0x20000000
+uba1 at sbi1 tr3: DW780
+mba0 at sbi1 tr8
+hp0 at mba0 drive 0: rp07, size = 1008000 sectors
+...
+root on hp0a dumps on hp0b
+...
+NetBSD/vax (vax8600) (constty)
+
+login:
+```
+
+`root` logs in without a password. `shutdown -h now` ends with "halting
+(in tight loop); hit ^P": Ctrl+P is the 8600's console halt (halt code
+11). The first boot of the image on the reference simulator wrote
+NetBSD's random seed, so the core's first boot does not wait for one.
+
+Two kinds of warnings in the boot messages are NetBSD's, and the
+reference simulator's 8600 gets them too:
+
+* `hp1: drive error: er1 4000 er2 0`, `hp1: massbuss error: 1100`,
+  `hp1: Attention! ...` (twice), `no disk label`, and later `RAIDframe:
+  can't get disk size for dev hp1 (22)` and `6 errors while detecting
+  hardware`: RP07 unit 1 with no image is a drive with no pack in it, and
+  NetBSD tries to read its label all the same. The drive answers UNS
+  (ER1<14>, unsafe) and the RH780 a missed transfer and DT aborted
+  (SR<12>, <8>), as the RH780's technical description has it; the
+  reference simulator's adapter reports no error of its own, so there the
+  lines read `er1 4000`, then `er1 4001`. A disk image on *RP07 Unit 1*
+  (even an empty one) makes them go.
+* `WARNING: preposterous TOD clock time`, `using filesystem time`, `CHECK
+  AND RESET THE DATE!`: NetBSD 11.0 reads TODR (in VMS's form, from
+  MiSTer's clock) and still takes it for nonsense, on the reference
+  simulator too, and starts with the time of its last shutdown; `date`
+  sets it (as root: `date 202611281930` is 28 November 2026, 19:30).
+
+The core does some 1.1 million VAX instructions a second, so a boot to
+the login prompt takes minutes: the kernel's own AES self-tests alone take
+five seconds. In the full-system simulation (some 5 000 instructions a
+second) `boot netbsd -s` reaches the shell and `ls /` after 41 million
+instructions, 1.8 thousand million clocks (36 seconds of the real core),
+with the same output as the reference simulator; multi-user is left to the
+board, where it boots (the build of 27 November 2026). The simulation was
+run with checkpoints (`make -C sim save`, *Simulation* below): from one
+taken at the single-user prompt, what follows takes half an hour instead of
+four.
+
+### Booting OpenVMS
+
+OpenVMS VAX V7.3 (2001) is the last version of VMS for the 8600 and 8650
+(its software product description, SPD 25.01.69; the 11/750 to 11/785
+stopped at V6.2). VMB with *Boot Flags* `0` reads `[SYS0.SYSEXE]SYSBOOT.EXE`
+from the RP07, SYSBOOT loads the executive, and VMS runs its startup
+procedure on the console terminal.
+
+**The disk image.** VMS is not part of this project: you need the OpenVMS
+VAX V7.3 distribution CD, as an ISO image (`OpenVMS-VAX-7.3.iso`), and the
+reference simulator's VAX 8600 with Python's `pexpect`. Then
+
+```
+python3 tools/vms/mkimage.py OpenVMS-VAX-7.3.iso openvms-7.3-rp07.dsk
+```
+
+installs it in about ten minutes as an 8600 with a CD-ROM drive on a
+UDA50 would: the CD boots into standalone BACKUP, which restores the
+`VMS073.B` save set onto the RP07 (VMS calls the drive `DBA0`, the CD
+`DUA0`); the RP07 boots into the installation procedure, which takes the
+library, optional and help message files from the CD (no DECwindows,
+DECnet or Management Station), sets the passwords of `SYSTEM`, `SYSTEST`
+and `FIELD` (`--password`, `VAXMISTER` by default), the node name and
+number (`VAX860`, 1025) and the time zone (`--tz`, its number in the
+installation's menu; 3, CET, by default); AUTOGEN runs and reboots, and
+`SYSTEM` logs in and shuts it down so that the image is left clean. Then
+the image boots once more on the reference simulator with only what the
+core has - the RH780 with two RP07s, the DW780 with nothing on its Unibus -
+to the login prompt. VMS's hobbyist licences are no more: VMS boots and
+lets you log in on the console without one, with `%LICENSE` warnings. The
+image holds VMS: it is for whoever owns the CD, not for passing around, and
+`.gitignore` keeps disk images out of the repository.
+
+**On the core.** Copy the image to the SD card (`games/DEC_VAX`), and in
+the OSD: *RP07 Unit 0* = the image, *Boot Device* `DBA0`, *Boot Flags* `0`,
+*VMB Memory Test* `Off` (or `On`, slower), then *Boot (VMB.EXE)*. With a
+time of day from MiSTer (*The time of year*, above) VMS takes the date from
+TODR; otherwise it asks for it (`DD-MMM-YYYY HH:MM`, then Return). This is
+how the image boots on the board (the build of 29 November 2026) and on
+the reference simulator:
+
+```
+%SYSBOOT-I-SYSBOOT Mapping the SYSDUMP.DMP on the System Disk
+%SYSBOOT-I-SYSBOOT SYSDUMP.DMP on System Disk successfully mapped
+%SYSBOOT-I-SYSBOOT Mapping PAGEFILE.SYS on the System Disk
+%SYSBOOT-I-SYSBOOT SAVEDUMP parameter not set to protect the PAGEFILE.SYS
+   OpenVMS (TM) VAX Version V7.3     Major version id = 1 Minor version id = 0
+%WBM-I-WBMINFO Write Bitmap has successfully completed initialization.
+
+$!  Copyright 2001 Compaq Computer Corporation.
+
+%STDRV-I-STARTUP, OpenVMS startup begun at 27-NOV-2026 11:48:13.32
+%DCL-S-SPAWNED, process SYSTEM_1 spawned
+%%%%%%%%%%%  OPCOM  27-NOV-2026 11:48:17.24  %%%%%%%%%%%
+Operator _VAX860$OPA0: has been enabled, username SYSTEM
+...
+%LICENSE-F-EMTLDB, license database contains no license records
+...
+The OpenVMS VAX system is now executing the site-specific startup commands.
+
+%SET-I-INTSET, login interactive limit = 64, current interactive value = 0
+  SYSTEM       job terminated at 27-NOV-2026 11:48:19.54
+...
+
+ Welcome to OpenVMS (TM) VAX Operating System, Version V7.3
+
+Username:
+```
+
+The login prompt comes when you press Return: `SYSTEM`, password
+`VAXMISTER`. `@SYS$SYSTEM:SHUTDOWN` stops VMS cleanly (take the defaults);
+it ends with `SYSTEM SHUTDOWN COMPLETE` and the CPU halted.
+
+**What VMS found in the core.** With the core as it was, VMS printed its
+banner and the `%WBM` message and then nothing more. Two things were in
+its way. TODR started at a made-up value, behind the time VMS had kept on
+the disk at its installation, so VMS asked for the date and time - and
+that question never came out: VMS's console driver stops the console line
+with a transmit mask of 0 when it has printed what it had, and the core's
+console then cleared `TXCS<7>`; the next output found it clear, left the
+new mask for the transmit interrupt routine, and no interrupt came (*Which
+console is this?*; `rtl/cons86.v`, `tests/mmu/t67_txidle.s`). TODR now
+comes from MiSTer's clock (`rtl/mister/vax_toy.v`). With both, the
+simulation of the core goes on into VMS's startup procedure, with the date
+from the clock.
+
+There, after some 19 million instructions, a process stopped in VMS's
+image rundown, going round a loop that moves the entries of one queue in
+P1 space to another (`REMQUE @0(R1),R0` / `INSQUE (R0),@4(R2)`) for
+ever: the first queue's header pointed at an entry that was already in
+the second. INSQUE and REMQUE, r-vax's own microcode, wrote the links one
+after the other, and when a later link's page was not valid (P1 pages come
+and go with paging) the instruction was restarted after the page fault
+with part of the queue changed - and a restart evaluates its operands
+again, through the queue: REMQUE removed the next entry instead. The
+architecture does them only "if all memory accesses can be completed";
+now both check every location they write before they write anything, as
+the reference simulator does (`rtl/ucode.def`, `docs/MMU.md`,
+`tests/mmu/t68_queflt.s`). Akio Itoh had found the same REMQUE bug on his
+port of the core to the Digilent Arty S7-50, where OpenVMS 7.3's STARTUP
+hung the same way, and fixed it first (pull request #2,
+`tests/mmu/t69_remque_tnv.s`); the two fixes are merged. On the board the
+build of 28 November, without either, stopped after `%STDRV-I-STARTUP`
+just so. In simulation, with the fix, VMS goes on to
+`%DCL-S-SPAWNED, process SYSTEM_1 spawned` (2 360 million clocks, 44
+million instructions), and on the board the build of 29 November, with
+both fixes, boots VMS to the login prompt. (At some 5 000 instructions a
+second the simulation needs hours for the hundred million instructions the
+reference simulator counts to the login prompt; the board, minutes.)
+
+Akio Itoh's port found one more: VMS 4.6 and 7.3 halted at boot now and
+then with halt code 5, a machine check while initiating an interrupt. The
+interrupt microcode read the requested level twice, once for the level and
+once to tell a hardware request from a software one; when the interval
+clock's request came in between, a software interrupt at IPL 4 went down
+the hardware path and read an SBIA register that does not exist. It reads
+the level once now (pull request #3; `tests/mmu/t70_intlvl_race.s` takes
+a software interrupt 4096 times, with the clock coming at a different
+moment each time, and failed on this core at pass 1857 before).
+
+### Booting 4.3BSD
+
+4.3BSD (Berkeley, June 1986) runs on the 8600: its GENERIC kernel reads
+the system ID, takes the 8600's way through its autoconfiguration
+(`SBIA0 at IO adaptor 0`), and the distribution brings what the 8600's
+console needs to boot it, in `/sys/consolerl`: the files that went on the
+console's own RL02 - `boot`, which is 4.3BSD's `/boot`, and the command
+files `defboo.hp` (to be copied to `defboo.com`, the default boot
+command file), `hpsboo.com` and `anyboo.com`. They boot without VMB:
+
+```
+INIT                    ! SRM processor init
+UNJAM                   ! UNJAM SBIA's and enable master sbia interrupts
+INIT/PAMM               ! INIT physical address memory map
+DEPOSIT CSWP 8          ! Turn off the cache - System will enable cache
+DEPOSIT R10 0           ! 'hp' drive type - mba0 - drive 0
+DEPOSIT R11 0           ! Software boot flags (multi user mode)
+LOAD/START:0 BOOT.      ! Load 'boot.' at memory location 0
+START 2                 ! Start 'boot.' at the address 2
+```
+
+**The disk image.** 4.3BSD is not part of this project. You need the nine
+files of its distribution tape as The Unix Heritage Society keeps them
+(`https://www.tuhs.org/Archive/Distributions/UCB/4BSD/4.3BSD/`: `stand`,
+`miniroot`, `rootdump`, `srcsys.tar`, `usr.tar`, `vfont.tar`, `src.tar`,
+`new.tar` and `ingres.tar`, gzipped, 34 MB) and the reference simulator's
+VAX 8600 with Python's `pexpect`. With the files in `software/43bsd/`:
+
+```
+python3 tools/bsd43/mkimage.py software/43bsd software/43bsd/43bsd-rp07.dsk --boot software/43bsd
+```
+
+installs it in a minute and a half as 4.3BSD's installation manual does.
+The files go on a tape image in their order, with the original tape's
+record sizes. `/boot`, loaded at 0 and started at 2 with R10 and R11 set,
+boots the miniroot from RP07 unit 1, whose `xtr` makes the root file
+system on unit 0 and restores the root dump from the tape; then, single
+user on the new root, `/usr` on hp0h (usr.tar, with srcsys.tar in
+`/usr/sys`, vfont.tar in `/usr/lib/vfont` and ingres.tar in `/usr/ingres`)
+and `/usr/src` on hp0g (src.tar, with new.tar in `/usr/src/new`): the whole
+distribution, some 100 MB of the RP07's 516. Two things are changed for the
+core: `/etc/fstab` for the RP07's three file systems, and a getty only on
+the DZ11's line 0, `tty00`, the one that leaves the core (`/etc/ttys`, the
+original in `/etc/ttys.orig`; `MAKEDEV dz0` makes the device files). Then
+the image boots once more on the reference simulator with only what the
+core has (one DZ11 on the DW780), multi-user to `login:`, and root halts
+it. The way through the installation is Akio Itoh's
+(`make43.sh` in his Arty S7 port). 4.3BSD comes under the University of
+California's licence and, for its AT&T parts, Caldera's licence for
+ancient UNIX; `.gitignore` keeps `software/43bsd/` out of the repository.
+
+**On the core** - on the board, `dec_vax_20261129.rbf` boots it to
+`login:` this way. `--boot` also writes three boot programs, one for each
+command file: `boot43.bin` (`defboo.hp`, multi-user), `boot43_single.bin`
+(`hpsboo.com`, single user) and `boot43_ask.bin` (`anyboo.com`: `/boot`
+asks for the file, `hp(0,0)vmunix`, and the kernel for the root device,
+`hp0`, then single user). Each is 4.3BSD's `/boot` with a few
+instructions in front (`tools/bsd43/mkboot43.py`): the OSD loads it at
+10000 and starts it there, and it does what the command file did after the
+console's INIT - CSWP = 8, `/boot` moved to 0, R10 and R11, a jump to 2.
+Copy the image and the programs to the SD card, and in the OSD:
+
+1. *RP07 Unit 0* = `43bsd-rp07.dsk`, *Terminal* = `7 bits` (below);
+2. *Load Address* = `0x00010000`, *Start Address* = *Load address*,
+   *Autostart* = Yes;
+3. *Load Program* -> `boot43.bin`.
+
+```
+Boot
+: hp(0,0)vmunix
+279844+80872+100324 start 0x12f8
+4.3 BSD UNIX #1: Fri Jun  6 19:55:29 PDT 1986
+    karels@monet.Berkeley.EDU:/usr/src/sys/GENERIC
+real mem  = 33554432
+SYSPTSIZE limits number of buffers to 93
+avail mem = 31727616
+using 93 buffers containing 761856 bytes of memory
+SBIA0 at IO adaptor 0 address 0x20080000
+uba0 at tr3
+ec0: mem 0-7fff
+mba0 at tr8
+hp0 at mba0 drive 0
+hp1 at mba0 drive 1
+Changing root device to hp0a
+Automatic reboot in progress...
+...
+4.3 BSD UNIX (myname.my.domain) (console)
+
+login:
+```
+
+The core's full-system simulation goes this way to the root device (246
+million clocks, 4.9 s at 50 MHz) and, with `boot43_single.bin`, to the
+single-user shell (`erase ^?, kill ^U, intr ^C` and `#` at 522 million
+clocks: 4.3BSD's init sleeps five seconds first), where `df`, `mount
+/dev/hp0h /usr`, `ls -l /usr` and `date` work as on the reference
+simulator; then Ctrl+D takes it through `/etc/rc` and its daemons to the
+getty's `login:` (1 511 million clocks) and `root` logs in. (`/etc/rc`
+checks the file systems only at an automatic boot, so that part, `fsck
+-p`, is the reference simulator's above.) `ec0`, a 3Com Ethernet's memory
+probe, shows on both.
+
+`root` logs in without a password. `/etc/halt` or `shutdown -h now` syncs
+the disks and ends with `halting (in tight loop); hit ^P HALT`: Ctrl+P
+halts the CPU, as on the 8600's console. `sync` before switching off or
+loading something else.
+
+**7 bits.** 4.3BSD's console driver sends what programs print with even
+parity in bit 7 (`cnstart` in `/sys/vax/cons.c` adds the parity bit of
+`partab` to every character), for the terminals of its day, set to 7 bits
+and parity. The kernel's own messages go out without it, so on 8 bits
+the boot messages look right and then half of the characters of `/etc/rc`'s
+messages and of `login:` come out as Latin-1 ones (`g` and `n` of `login:`
+as a c with a cedilla and an i with a circumflex). *Terminal*
+`7 bits` takes bit 7 for the parity bit and leaves it out, as a VT100 set
+to 7 bits does (`vax_system.v`); VMS and NetBSD work either way, but for
+characters beyond ASCII.
+
+**The date.** TODR holds no year: 4.3BSD takes the year from the root file
+system's time and puts TODR's day in it, and the distribution's file
+systems are of 1986, so 4.3BSD runs on MiSTer's day and time in 1986. It
+also takes TODR for GMT, where MiSTer's is local time, and shows PST
+(GENERIC's `timezone 8 dst`). `date yymmddhhmm` sets it; 4.3BSD's `date`
+reads the year as 19yy.
+
+### Booting VAX/VMS V4.6
+
+VAX/VMS V4.6 (June 1987) boots as V7.3 does, through VMB from the RP07.
+V4 has no licence management.
+
+**The disk image.** You need the V4.6 distribution tape, BB-BT05D-BE, as a
+tape image (`BB-BT05D-BE_VMS_4.6_87.tap`, or `.tap.gz`), the reference
+simulator's VAX 8600 and the Files-11 utility `ods2` (in the reference
+simulator's companion repository `simtools`, `extracters/ods2`). With the
+tape in `software/vms/`:
+
+```
+python3 tools/vms/mkimage46.py software/vms/BB-BT05D-BE_VMS_4.6_87.tap.gz software/vms/vms46-rp07.dsk
+```
+
+makes the image in about five minutes, with Akio Itoh's installation for
+his Arty S7 port (`tools/vms/mkvms46.py`, `tools/vms/stabackit.py`). The
+8600's standalone BACKUP came on the console's RL02, not on the tape, so
+`stabackit.py` builds one as STABACKIT.COM would, from the tape's own
+REQUIRED and LIBRARY save sets onto a new Files-11 RP07; the reference
+8600 boots it conversationally with STABACKIT's SYSGEN parameters and
+restores REQUIRED onto the RP07, which then boots into VMS's installation
+(the date, the tape drive, no to the cluster questions, LIBRARY and
+OPTIONAL from the tape, the passwords of `SYSTEM`, `SYSTEST` and `FIELD`:
+`--password`, `VAXMISTER` by default, AUTOGEN). Then `SYSTEM` logs in and
+sets the SYSGEN parameters DUMPBUG to 0, so that a shutdown does not end
+by writing a crash dump of the 32 MB, and TIMEPROMPTWAIT to 0, so that
+with no time in TODR VMS takes the time it saved last instead of asking;
+it is shut down, booted once more with only what the core has, and shut
+down again.
+
+**On the core** - as on the board, `dec_vax_20261129.rbf`. As for
+V7.3: *RP07 Unit 0* = the image, *Boot Device*
+`DBA0`, *Boot Flags* `0`, *VMB Memory Test* `Off`, then *Boot (VMB.EXE)*.
+The date comes from TODR. After `SYSTEM job terminated`, Return, then
+`Username:` `SYSTEM`, `Password:` `VAXMISTER`; `@SYS$SYSTEM:SHUTDOWN`
+stops it. In the core's full-system simulation:
+
+```
+   VAX/VMS Version  KG  15-Jun-1987 10:00
+
+%%%%%%%%%%%  OPCOM  29-NOV-2026 09:04:28.73  %%%%%%%%%%%
+Logfile has been initialized by operator _OPA0:
+Logfile is SYS$SYSROOT:[SYSMGR]OPERATOR.LOG;2
+
+%SET-I-INTSET, login interactive limit = 64, current interactive value = 0
+  SYSTEM       job terminated at 29-NOV-2026 09:04:30.51
+
+Username: SYSTEM
+Password:
+        Welcome to VAX/VMS version  KG
+    Last interactive login on Sunday, 29-NOV-2026 09:03
+$ SHOW SYSTEM
+VAX/VMS  KG   on node  29-NOV-2026 09:04:33.66   Uptime    0 00:00:16
+  Pid    Process Name    State  Pri      I/O       CPU       Page flts Ph.Mem
+00000100 NULL            COM      0        0   0 00:00:04.09         0      0
+00000101 SWAPPER         HIB     16        0   0 00:00:00.08         0      0
+00000104 ERRFMT          HIB      8       14   0 00:00:00.14        70     98
+00000105 OPCOM           LEF      6       15   0 00:00:00.21       154    187
+00000106 JOB_CONTROL     HIB      8       13   0 00:00:00.16        83    213
+00000107 SYSTEM          CUR      4       40   0 00:00:00.64       341    381
+$
+```
+
+The banner comes 96 million clocks after the OSD's *Boot*, `job
+terminated` after 770 million (15.4 s at 50 MHz), and `Username:` 8
+million after the Return. (The date there is the one VMS saved at the
+image's last shutdown: the simulation's clock was two days behind it, and
+with TIMEPROMPTWAIT 0 VMS keeps the saved time.) A Return typed while VMS
+is still writing the `job terminated` line is lost - by VMS: the reference
+simulator loses it too when its console is made as slow - so wait for the
+line to end. Akio Itoh's README (`arty/README.md` in his branch) has a
+quick reference of DCL for V4.6, and how he installed VAX C and VAX
+FORTRAN.
+
+### A second terminal: the DZ11
+
+An 8600's terminals other than the console hung on DZ11s on its Unibus.
+The core has one, at 760100 with vectors 300 and 304 on BR5, where
+4.3BSD's GENERIC kernel, NetBSD and VMS look for the first DZ11
+(`dz0 at uba0 csr 160100 vec 300, ipl 15` in 4.3BSD's boot messages, TTA0
+to TTA7 on VMS, `dz0` and `tty00`-`tty07` on NetBSD). Its line 0 can be
+the MiSTer UART: OSD *UART* = *DZ11 line 0*. The line runs at the speed
+and format the system gives it - 9600 baud, 7 bits with even parity for
+4.3BSD's getty, 8 bits without parity for VMS's - so the other end has to
+be set the same. Lines 1-7 are there for the software, with nothing at the
+other end. Line 0 is wired as a local line: its carrier is on, its DTR
+does not leave the core. How the DZ11 works, after DEC's manuals, is in
+[docs/IO.md](docs/IO.md).
+
+The other end is the MiSTer's Linux: from a shell on the MiSTer (ssh),
+`screen /dev/ttyS1 9600` (with the MiSTer's own *UART connection* set to
+*None*). The core's configuration string offers the MiSTer's UART
+settings the DZ11's speeds (9600 first, and 115200 for the console's
+copy); *PPP* there runs the MiSTer's `pppd` on the line at that speed, for
+a system on the core with its own `pppd` on `tty00` (NetBSD; not tried
+yet).
+
+- **4.3BSD.** An image `tools/bsd43` makes now has a getty on `tty00`.
+  One made before the DZ11 has none on `tty00`-`tty07` and no device
+  files for them; as root: `cd /dev; sh MAKEDEV dz0`, in `/etc/ttys` `off`
+  changed to `on` on the `tty00` line, and `kill -1 1`. Init starts a getty
+  there and `login:` comes on the line. 4.3BSD's getty sends 7 bits with
+  even parity, as on its console: `screen /dev/ttyS1 9600,istrip` takes
+  the parity bit off.
+- **VAX/VMS V4.6 and OpenVMS.** TTA0 is there at boot (8 bits, no parity):
+  a Return on the line brings `Username:`. `SHOW TERMINAL TTA0:` shows its
+  settings.
+- **NetBSD.** `/dev/tty00`: `on` for `tty00` in `/etc/ttys` and `kill -HUP
+  1` for a login, or `pppd /dev/tty00 9600` with the MiSTer's UART
+  connection on *PPP* for the network.
+
+### Ethernet: the DEUNA
+
+The 8600's Ethernet port was a DEUNA (later a DELUA) on a DW780's Unibus.
+The core has one, at 774510 with vector 120 on BR5 - the first DEUNA's
+addresses, where 4.3BSD's GENERIC kernel (`de0`), VMS (`XEA0`) and
+NetBSD (`de0`) look for it - when the OSD's *DEUNA* is *On*. It began as
+Akio Itoh's DEUNA from his Arty S7 port of this core (`arty_deuna.v`),
+and follows DEC's *DEUNA User's Guide* (EK-DEUNA-UG-001, chapter 4):
+
+- **Its registers and port commands**: the interrupt bits written 1 to
+  clear; the interlock between INTE and the port command field (a write
+  that changes INTE runs no command); NO-OP and the reserved codes;
+  START, STOP and the polling demand as the guide's state tables have
+  them; a Unibus timeout during a port command (PCEI with PCSR1's PCTO).
+  The self-test takes seven seconds, at power-up and on the SELF-TEST
+  command, in the reset state; RSET and the Unibus's INIT are done at
+  once.
+- **The port control block's functions**, with the guide's checks: the
+  default and the current physical address, the multicast list (ten
+  addresses; a list with a physical address in it is refused and the old
+  one stays), the ring format, the mode, the port status, the 32 words
+  of counters (packets, bytes, multicast ones, losses, errors, aborts),
+  the system ID parameters with the guide's defaults, the load server
+  address.
+- **Datagram service**: the transmit and receive rings in VAX memory by
+  DMA through the DW780's map registers. Transmit polling as the guide
+  describes it: packets gathered from STP to ENP over several entries,
+  BUFL for entries out of place and for lengths outside the limits of
+  TPAD and DTCR, the DEUNA's address put in as the source, MTCH. Receive:
+  the DEUNA acquires a buffer ahead and loses a packet that finds none
+  (RCBI); chaining, or with DRDC one buffer and NCHN; BUFL when the next
+  buffer is not owned; the CRC appended and counted in the length.
+  Internal loopback (LOOP), and what it sends to itself received back
+  with HDPX clear.
+
+Its default address is 08-00-2B-00-4E-01 (the systems set their own).
+Not there: what the DEUNA's own microcode answers on the network without
+the driver (the maintenance protocol's loop messages, request ID and
+system ID, remote boot and down-line load), its BOOT command, and the
+functions that load and run code in it.
+
+What carries the frames out of the FPGA is not there yet: on his board
+it was a W5500 Ethernet chip on SPI; here the DEUNA hands its frames to a
+*frame port* (`vax_deuna.v` describes it) for whatever will carry them,
+and with nothing there a frame it sends goes out on a segment where no
+other station answers. The systems find the DEUNA, set it up and send on
+it; they get no answer. In the simulation the other end of the frame port
+is a host at 10.0.2.2 that answers ARP and ping (`DEUNA=1`, *Simulation*).
+
+- **4.3BSD**: `de0 at uba0 csr 174510 vec 120, ipl 15` and `de0: hardware
+  address 08:00:2b:00:4e:01` at boot; `/etc/ifconfig de0 <address> up`.
+  In the simulation `/etc/ping 10.0.2.2` gets its answers.
+- **VAX/VMS V4.6**: `SHOW DEVICE XE` shows `XEA0:` online (SYSGEN's
+  autoconfiguration finds it at boot).
+- **NetBSD**: its GENERIC kernel looks for `de0` there too (not tried yet).
 
 ### Loading and running a program
 
@@ -495,6 +1382,7 @@ whatever is there (zeros are `HALT`, so you just get `00000006` back).
 | `hello.bin`, `bench.bin`, `mmutest.bin` | `0x00001000` | Load address | *Load Program* |
 | `evkaa.exe` | `0x00000000` | `0x00000200` | *Load Program*, Enter at `Hit any key` |
 | `evkae_ds.bin` | `0x00000000` | `0x00000200` | *Load Program*, then `START` at `DS>` |
+| `edsaa_ds.bin` | `0x00000000` | `0x00000200` | *Load Program*; `DS>` some 5 s later |
 
 With *Autostart* = Yes the core types `FR<start>`, Enter and `G` for you right
 after the load. With *Autostart* = No, do it by hand at the `>` prompt: `FR`,
@@ -616,7 +1504,7 @@ reserved operand flag, the low byte is why the CPU stopped. Where the VAX
 | `0000000A` | CHMx executed on the interrupt stack |
 | `0000000B` | CHMx through an SCB vector whose bits 1:0 are not 0 |
 | `0000000F` | CPU reached an undefined state (a bug) |
-| `00000011` | Halted from the console: Ctrl+P or the OSD *Halt CPU* |
+| `00000011` | Halted from the console: Ctrl+P or the OSD *Halt CPU*, or the program asked the logical console to reboot the CPU (an operating system that wants to start again): boot it again from the OSD |
 | `000001xx` | The same, plus a reserved operand fault |
 
 An opcode the CPU does not implement is not a halt any more: as on a VAX, it
@@ -718,10 +1606,12 @@ answers - `1ER` tells you where and `1CR` what the instruction was.
 `VAX_MINIMUM_DIAGS.dsk` is a disk image with the Diagnostic Supervisor and
 EVKAB (basic instructions), EVKAC (floating point), EVKAD (compatibility
 mode) and EVKAE (privileged architecture, memory management among it). The
-core has no disk controller yet, so the supervisor is brought over as a
-memory image instead - see *Running the Diagnostic Supervisor and EVKAE*
-below. These are DEC programs; they are not part of this repository and
-not mine to relicense.
+core boots the supervisor from it on an RP07 (*Booting from a disk: VMB*);
+it can also be brought over as a memory image - see *Running the Diagnostic
+Supervisor and EVKAE* below. The 8600's own diagnostics, EDKAX and EDCLA,
+come on DEC's field service tapes (*Running the 8600 diagnostics*). These
+are DEC programs; they are not part of this repository and not mine to
+relicense.
 
 `tools/vaxdisk.py` lists or extracts the files of such an image - a Files-11
 ODS-2 disk like `VAX_MINIMUM_DIAGS.dsk`, or an RT-11 floppy such as the
@@ -785,16 +1675,42 @@ run the memory test from the OSD, or deposit `FE00P` = `0`, and reload.
 ## Running the Diagnostic Supervisor and EVKAE
 
 EVKAE, the VAX Privileged Architecture Exerciser, runs under the VAX 8600
-Diagnostic Supervisor (ZZ-EDSAA), which a real 8600 boots from a disk. The
-core has no disk yet, so `tests/evkae/mkdsimage.py` does the booting in a
-VAX 8600 simulator on the PC: it boots the supervisor from
-`VAX_MINIMUM_DIAGS.dsk`, attaches the CPU, loads EVKAE and stops at the
-`DS>` prompt. Then it saves that machine as a memory image - physical memory
-up to the end of what the supervisor uses (C3200h), followed by a little
-code that puts back the internal registers the supervisor had set (SCBB,
-PCBB, the five stack pointers, the interval timer, the console) and returns
-to it with `REI`. At its prompt the supervisor runs with memory management
-off and polls the console, so nothing else of that machine is needed.
+Diagnostic Supervisor (ZZ-EDSAA), which a real 8600 boots from a disk, and
+so does the core now (*Booting from a disk: VMB*). At `DS>`, tell the
+supervisor once what it runs on and where its programs are:
+
+```
+DS> ATTACH KA86 ABUS KA0 yes yes 0 0
+DS> ATTACH RH780 ABUS RH0 8 5
+DS> ATTACH RP07 RH0 DRA0
+DS> SET LOAD DRA0:[SYSMAINT]
+DS> SELECT KA0
+```
+
+(That is all the VAX exercisers need. The 8600's own diagnostics, EDKAX
+and EDCLA, need SBIA 0 attached and the adapters behind it: *Running the
+8600 diagnostics*.)
+
+Then `LOAD EVKAE` (or `LOAD EVKAB`, `LOAD EVKAC`, `LOAD EVKAD`) brings an
+exerciser from the disk, replacing the one loaded before, and `START` runs
+it, as below. A program loaded on the core is byte for byte what the
+reference simulator loads from the same disk, and in the full-system
+simulation, booted and loaded from the disk, EVKAE's 11 tests, EVKAB's
+161, EVKAC's 98 (these two with `SET FLAGS QUICK`) and EVKAD's 4 all end in
+`0 errors detected`, as from the images below. On the board (the build of
+24 November 2026) all four pass in full, EVKAB and EVKAC without QUICK.
+
+**From a memory image.** Before the core could boot from a disk,
+`tests/evkae/mkdsimage.py` did the booting in a VAX 8600 simulator on the
+PC, and its memory images still work, without the boot: it boots the
+supervisor from `VAX_MINIMUM_DIAGS.dsk`, attaches the CPU, loads EVKAE and
+stops at the `DS>` prompt. Then it saves that machine as a memory image -
+physical memory up to the end of what the supervisor uses (C3200h),
+followed by a little code that puts back the internal registers the
+supervisor had set (SCBB, PCBB, the five stack pointers, the interval
+timer, the console) and returns to it with `REI`. At its prompt the
+supervisor runs with memory management off and polls the console, so
+nothing else of that machine is needed.
 
 ```
 python3 tests/evkae/mkdsimage.py      # -> software/evkae_ds.bin (800 400 bytes)
@@ -803,17 +1719,17 @@ python3 tests/evkae/mkdsimage.py      # -> software/evkae_ds.bin (800 400 bytes)
 It needs the simulator and DEC's `vmb.exe` (the header of the script says
 where it looks for them) and `software/VAX_MINIMUM_DIAGS.dsk`. With `-p EVKAB` (or `EVKAC`, `EVKAD`) it
 loads another exerciser of that disk instead, into `software/evkab_ds.bin`
-(and so on): EVKAB and EVKAC run (*Running EVKAB*, *Running EVKAC* below);
-EVKAD needs compatibility mode, which the core does not have yet. The image is
-DEC software in another form, so `.gitignore` keeps it out of the
-repository, like the disk.
+(and so on): EVKAB, EVKAC and EVKAD run (*Running EVKAB*, *Running EVKAC*,
+*Running EVKAD* below). The image is DEC software in another form, so
+`.gitignore` keeps it out of the repository, like the disk.
 
-On the core:
+On the core, with an image:
 
 1. OSD: *Load Address* = `0x00000000`, *Start Address* = `0x00000200`,
    *Autostart* = Yes (the settings for EVKAA).
 2. *Load Program* -> `evkae_ds.bin`. A banner says what is loaded, then
-   `DS>`.
+   `DS>`: the image's supervisor has its CPU attached and EVKAE loaded
+   already (no disk needed).
 3. Type a command of the supervisor:
 
 | Command | Runs |
@@ -850,7 +1766,7 @@ What the tests give in the full-system simulation:
 |---|---|---|
 | 1 | Interrupt Test | pass |
 | 2 | Exception Test | pass |
-| 3 | REI Instruction Test | **fails**: an `REI` into PDP-11 compatibility mode (PSL\<CM\> set), which the 8600 has and the core has not yet, takes a reserved operand fault at `87D0` |
+| 3 | REI Instruction Test | pass (it returns to PDP-11 compatibility mode, [docs/CMODE.md](docs/CMODE.md)) |
 | 4 | Change Mode Instructions Test | pass |
 | 5 | Processor Register Instructions | pass |
 | 6 | Interval Timer | pass |
@@ -860,9 +1776,44 @@ What the tests give in the full-system simulation:
 | 10 | PROBE Instruction Test | pass |
 | 11 | Process Context Switching Instructions | pass |
 
-`START` stops at test 3, so for now run `START/TEST:1:2`, then
-`START/TEST:4`. To run the same in the simulation:
-`make -C sim fast`, then `tests/evkae/run_sim.sh 1:2 4:11`.
+`START` runs them all. (Before compatibility mode, test 3 took a reserved
+operand fault on its `REI` into it, and the runs were `START/TEST:1:2` and
+`START/TEST:4`.) To run the same in the simulation: `make -C sim fast`,
+then `tests/evkae/run_sim.sh 1:11`.
+
+**The supervisor as the 8600's console starts it.** The console starts the
+supervisor from its RL02 with the command file `EDSAA.COM`: `INIT`,
+`DEP CSWP 8`, `CLEAR MEMORY`, `LOAD/START:0FE00 EDSAA` (the image header
+block at FE00, the image from 10000 on), `DEP CSWP B`, `UNJAM`,
+`START 10000`. `tests/edsaa/mkedsaa.py` turns an `EDSAA.EXE` into
+`software/edsaa_ds.bin`, which does the same on the core: memory from 0 to
+the end of the supervisor loaded at FE00, with `tests/edsaa/edsaastart.s`
+at 200 doing the rest of `EDSAA.COM` (CSWP, `CLEAR MEMORY` above the image
+over the megabytes the PAMM maps to memory arrays, a write to SBIA 0's
+UNJAM register, the general registers 0) and jumping to 10000. Nothing has
+run elsewhere: the supervisor starts on the core from its first
+instruction.
+
+```
+python3 tests/edsaa/mkedsaa.py path/to/EDSAA.EXE   # -> software/edsaa_ds.bin
+```
+
+Load it as the images above (*Load Address* `0x00000000`, *Start Address*
+`0x00000200`). `DS>` comes some 5 seconds after the `G`: 3.5 s of
+`CLEAR MEMORY`, then the supervisor's start and the second it gives the
+terminal to answer `ESC Z`. With ZZ-EDSAA-10.11-385 (March 1988, newer than
+the 10.10 of `VAX_MINIMUM_DIAGS.dsk`) the full-system simulation prints
+what the reference simulator prints: the banner, `SHOW DEVICE`,
+`SHOW MEMORY`, and, with `VAX_MINIMUM_DIAGS.dsk` on *RP07 Unit 0* and the
+`ATTACH`, `SET LOAD DRA0:[SYSMAINT]` and `SELECT` commands above,
+`DIRECTORY`, `LOAD EVKAE` and `START/TEST:1:2` with 0 errors. Without
+`SET LOAD` the supervisor loads from `CSA0`, the console's RL02, through
+STXCS and STXDB, which the core does not have yet: `DIRECTORY` and `LOAD`
+then end in `?? Reserved operand Fault/abort through SCB vector: 18(X)` and
+`DS>` again (the reference simulator, with no pack in that RL02, says
+`%SYSTEM-F-CTRLERR, fatal controller error`). Like the other images,
+`edsaa_ds.bin` is DEC software in another form and stays out of the
+repository.
 
 ## Running EVKAB
 
@@ -872,7 +1823,9 @@ instruction, for the integer, logical, branch, bit field, queue, character
 string and packed decimal instructions. Each one is tried with every
 addressing mode for its operands, with operands that end on the last byte
 of a page, and - for the long ones - with the interval timer interrupting
-them and with trace (PSL\<T\>) on. Its image is made like EVKAE's:
+them and with trace (PSL\<T\>) on. From the disk it is `LOAD EVKAB` at the
+supervisor's prompt (*Running the Diagnostic Supervisor and EVKAE*); its
+image is made like EVKAE's:
 
 ```
 python3 tests/evkae/mkdsimage.py -p EVKAB     # -> software/evkab_ds.bin (800 400 bytes)
@@ -940,7 +1893,8 @@ EVKAC, the VAX Floating Point Instructions Exerciser (ZZ-EVKAC, revision
 per instruction: 98 tests, from MOVF (1) to ACBH (98). Like EVKAB it tries
 each with every addressing mode for its operands and, unless the QUICK
 flag is set, again with the operands placed across page boundaries so that
-they page fault, and with the interval timer interrupting. Its image:
+they page fault, and with the interval timer interrupting. From the disk
+it is `LOAD EVKAC` at the supervisor's prompt; its image:
 
 ```
 python3 tests/evkae/mkdsimage.py -p EVKAC     # -> software/evkac_ds.bin (800 400 bytes)
@@ -988,6 +1942,201 @@ with the page faults. To run it there:
 (about an hour of simulation); without `QUICK=1`, and with
 `BUDGET=8000000000`, the slow mode (some hours).
 
+## Running EVKAD
+
+EVKAD, the VAX Compatibility Mode Instructions Exerciser (revision 3.1),
+tests PDP-11 compatibility mode ([docs/CMODE.md](docs/CMODE.md)) in four
+tests: entering it with REI and leaving it by its exceptions, the single
+operand instructions, the double operand ones, and the program control
+ones (branches, JMP, JSR, RTS, RTI, RTT, SOB). From the disk it is `LOAD
+EVKAD` at the supervisor's prompt (*Running the Diagnostic Supervisor and
+EVKAE*); `python3 tests/evkae/mkdsimage.py -p EVKAD` makes an image of it,
+as for the others. At `DS>`:
+
+```
+DS> SET FLAGS TRACE
+DS> LOAD EVKAD
+DS> START
+
+.. Program: VAX Compatibility Mode Instructions Exerciser, EVKAD, revision 3.1,
+4 tests,
+   at 09:41:31.50.
+Testing: _KA0
+
+Test 1: Compatibility Mode ENTRY and EXIT Test
+Test 2: Compatibility Mode SINGLE OPERAND Instructions
+Test 3: Compatibility Mode DOUBLE OPERAND Instructions
+Test 4: Compatibility Mode PROGRAM CONTROL Instructions
+.. End of run, 0 errors detected, pass count is 1,
+   time is 12-JUL-1987 09:41:44.16
+DS> LOAD EVKAE
+DS> START/TEST:3:3
+
+.. Program: ZZ-EVKAE, VAX Privileged Architecture Exerciser , revision 6.5, 11 t
+ests,
+   at 09:41:45.11.
+Testing: _KA0
+
+Test 3: REI Instruction Test
+.. End of run, 0 errors detected, pass count is 1,
+   time is 12-JUL-1987 09:41:45.92
+DS>
+```
+
+(captured from the full-system simulation, booted and loaded from the
+RP07). EVKAD's run is 635 million clocks, 12.7 seconds on the core - the
+supervisor's clock agrees - most of it test 2. EVKAE's test 3, the REI
+test, returns to compatibility mode too and passes with it. The board
+gives the same (the build of 24 November 2026), with EVKAE's `START`
+running all eleven tests.
+
+## Running the 8600 diagnostics
+
+DEC's field service update tapes for the VAX family (VAXPAX, update 32 of
+1988, in two parts: BB-FI20J-YE and BB-T988K-YE) carry, besides the
+Diagnostic Supervisor and the VAX exercisers, the VAX 8600's own
+diagnostics: EDKAX, the VAX 8600/8650 CPU Kernel Exerciser (the 8600's
+internal registers, machine checks, the PAMM, the cache sweep, the logical
+console, the console reboot, the error halts), and EDCLA, the SBI fault
+coverage of the SBI adapters. Two scripts make a disk for the core from
+images of the tapes (`.tap`, each record between two copies of its
+length):
+
+```
+python3 tools/ansitap.py TAPE                   # the files on a tape
+python3 tools/ansitap.py TAPE -x DIR NAME...    # some of them into DIR
+python3 tests/edsaa/mkdiagdisk.py TAPE1 TAPE2   # -> software/diag86.dsk
+```
+
+`ansitap.py` reads the ANSI labels (VOL1, HDR1, HDR2, EOF1) and the
+records of each file, fixed or variable length, without a VAX.
+`mkdiagdisk.py` puts DIAGBOOT, the supervisor (EDSAA), EVKAB to EVKAE,
+EDKAX, EDCLA, the RH780, DW780, RP07, DZ11, DEUNA and memory exercisers,
+with their help files, into `[SYSMAINT]` of a 10 MB Files-11 volume; it
+needs the `ods2` program, which writes Files-11 volumes (`ODS2=path`; the
+script says where it looks by default). The tapes and the disk are DEC
+software: they stay out of the repository.
+
+On the core: *RP07 Unit 0* = `diag86.dsk`, *Boot Device* `DBA0`, *Boot
+Flags* `10 Diagnostics`, *Boot* `vmb.exe` (*Booting from a disk: VMB*).
+At `DS>`, attach the CPU, SBIA 0 and the adapters behind it, select the
+CPU and SBIA 0, and load EDKAX:
+
+```
+DS> ATTACH KA86 HUB KA0 YES YES 0 0
+DS> ATTACH SBIA HUB SI0
+DS> ATTACH RH780 SI0 RH0 8 5
+DS> ATTACH RP07 RH0 DRA0
+DS> ATTACH DW780 SI0 DW0 3 4
+DS> SET LOAD DRA0:[SYSMAINT]
+DS> SELECT KA0
+DS> SELECT SI0
+DS> LOAD EDKAX
+DS> START/TEST:4:4
+```
+
+Attach SBIA 0, and the adapters behind it, however the supervisor was
+started. Booted through VMB, as here, it knows SBIA 0 already, the
+adapter it was booted through (`SHOW DEVICE` lists `_SI0` before any
+`ATTACH`); started from `edsaa_ds.bin`, as the 8600's console starts it
+with `EDSAA.COM`, it knows only the console, `_CSA0`. The
+attaches of *Running the Diagnostic Supervisor and EVKAE* (`ATTACH RH780
+ABUS RH0 8 5`) hang the adapters from the hub, not from an SBIA: enough to
+load programs from DRA0, not for these diagnostics. With them, and the
+supervisor from `edsaa_ds.bin`, `SELECT SI0` answers `No such device SI0:`,
+EDKAX's test 16 ends with `0 errors detected` having tested nothing (it
+loops over the SBIAs selected; its `Testing:` line says `_KA0` alone where
+it must say `_KA0 _SI0`), and EDCLA stops at once:
+
+```
+ *** DEVICES ARE NOT CORRECTLY ATTACHED ***   NEXUS ADAPTER MUST BE ATTACHED TO SI0 OR SI1
+.. Aborted program at pass 0, Initialization section, PC 00001B63.
+```
+
+`SHOW DEVICE` tells what hangs from what; after the commands above:
+
+```
+DS> SHOW DEVICE
+_CSA0   console HUB     00000000
+_KA0    KA86    HUB     00000000  G-floating instructions=Yes H-floating instructions=Yes WCS last address=00000000(X) Accelerator type=0.
+_SI0    SBIA    HUB     60080000
+_RH0    RH780   _SI0    60010000  TR=8. BR=5.
+_DRA0   RP07    _RH0    60010400
+_DW0    DW780   _SI0    60006000  TR=3. BR=4.
+```
+
+A supervisor attached the other way has to be started again.
+
+Run EDKAX one test at a time (`START/TEST:n:n`), not with `START`: many
+of its tests need parts of the 8600 the core does not have, and some of
+those wait for ever. What each test gives in the full-system simulation,
+booted and loaded from the disk:
+
+| Test | | Core |
+|---|---|---|
+| 1 | Internal processor registers | 3 errors, all STXCS and STXDB (the console RL02, not there yet); every other register reads, writes or faults as on the 8600 |
+| 2 | Machine check exception | pass |
+| 3 | Console command string | waits for ever: the console's command strings (the logical console's function 20) need the 8600's console program |
+| 4 | Console reboot | pass: `?Console Reboot Initiated`, TODR still, then `40` from the logical console, 2 s later |
+| 5 | Power supply margin | waits for ever: there is no EMM |
+| 6 | Logical console communications | pass |
+| 7 | PAMM | 3 errors, STXCS and STXDB again (as in test 1); the PAMM itself passes, here with `SET FLAGS QUICK` (no dual address checks) |
+| 8, 9 | COLD and WARM flags | console command strings: wait for ever |
+| 10 | Cache sweep | pass |
+| 11-14 | E-box, I-box, M-box and F-box parity errors | console command strings (the console inserts the faults): wait for ever |
+| 15 | Abort flags | errors, then the CPU halts: it forces parity errors through MDCTL and MDECC, which the core cannot have (no parity) |
+| 16 | SBIA interrupts | pass: the SBI's parity reversed through SBIA 0's maintenance register (an SBI timeout, then the SBI fault interrupt), the silo comparator's interrupt, and SBI requests forced through the maintenance register that no nexus answers |
+| 17 | Console RL02 exerciser | only in the `RL02` section, and needs STXCS and STXDB |
+| 18 | RL02 to and from the console | `?? Reserved operand` (STXCS) |
+| 19 | Power fail | only in the `POWER_FAIL` section (battery backup) |
+| 20 | Non-kernel halt attempts | pass |
+| 21-26 | Error halts | console command strings: wait for ever |
+
+What it took: the 8600's MDECC, MENA, MCCTL, DFI, ESPA and ESPD registers
+and NICR as write-only (test 1, `docs/MMU.md`); the machine check frame as
+EDKAX reads it, through ESPA and ESPD too, with EVMQSAV the E-box's last
+reference and MDECC, FBXERR and CSES as an 8600 without an F-box has them,
+and the machine check putting back only what the I-box's register log
+holds, so that a BSBB whose push fails leaves SP decremented (test 2,
+`docs/IO.md`); the logical console's memory array configuration with the
+slot mask (test 6); PAMACC writing the PAMM entry its own bits 29:20 name,
+not the one PAMLOC selects (test 7); and the console reboot (test 4): a
+write to CRBT makes the console print `?Console Reboot Initiated`, serve
+no line for 2 seconds while TODR stands still, and say `40` through the
+logical console when it is back (*Which console is this?*). EDKAX checks
+that TODR stops; it is what the 8600's console does, its program being
+what moves TODR on.
+
+Test 16 and EDCLA needed SBI faults (`docs/IO.md`, *SBI faults*): SBIA
+0's maintenance register reverses the parity of what the adapter sends,
+garbles write data, sends read data nobody asked for or collides with a
+nexus' read data, and every nexus - the DW780, the RH780, the SBIA itself -
+detects what it would on a real SBI, sets its fault bit and asserts SBI
+FAULT; the SBIA's fault latch holds the line and interrupts through SCB
+5C, and the bits all clear when software clears the latch. Also: an
+interrupt summary read nobody answers gives the TR 0 vector (100, 140, 180
+or 1C0, built from whatever answered), not 0, and the DW780's registers
+take only longword writes. EDCLA wants every SBI adapter attached and
+selected, as its help says (the supervisor gives it only the adapters,
+here the DW780 and the RH780):
+
+```
+DS> SELECT ALL
+DS> LOAD EDCLA
+DS> START
+```
+
+All eight tests pass on both (the configuration register's write and read
+accesses, and P0, P1, write sequence, unexpected read data and multiple
+transmitter faults forced through SBIA 0, each with its interrupt and the
+nexus' fault bit, gone when the fault is cleared).
+
+What is left of EDKAX needs the 8600's console processor and its program
+(the command strings, the RL02 through STXCS and STXDB), its
+environmental monitoring module, or cache fault insertion: test 15 forces
+bad parity into the cache, which the core does not keep (parity bits the
+FPGA's memories do not need, there only to be broken on purpose).
+
 ## Testing the memory management and the privileged architecture on the core
 
 `software/mmutest.bin` runs the programs of `tests/mmu` on the core itself
@@ -1001,14 +2150,42 @@ word instructions, the arithmetic traps, trace, the string, queue and
 packed decimal instructions (the decimal ones and EDITPC on a few hundred
 random operands), the octaword instructions and the floating point ones
 (some 1 600 random cases of the four formats, and their faults), and the
-I/O side: the PAMM, SBIA 0, machine checks, the RH780 and the DW780. (The
-programs that end in a processor halt other than t16's, `t22`-`t24` and
-`t49`, those that need generated disks, `t52`-`t54`, and `t59`, which needs
-the test bench's Unibus device, are only run in simulation.)
+I/O side: the PAMM, SBIA 0, machine checks, the RH780 and the DW780, and
+the 8600's console registers with the logical console (`t60`), and PDP-11
+compatibility mode (`t61`-`t64`: entering and leaving it, its exceptions,
+600 instructions with random operands, program control and trace, and
+memory management faults in it), two things NetBSD found: LDPCTX on
+the kernel stack the way its soft interrupts use it (`t65`), and
+access-control violations on modify operands with the code on a read-only
+page (`t66`), and what VMS found: the console's transmitter with no line
+enabled (`t67`), INSQUE and REMQUE faulting halfway (`t68`, and Akio Itoh's
+`t69`, `t82`), and an interrupt request coming while the CPU starts a
+software interrupt (`t70`). Akio Itoh wrote `t69`-`t82` for his Arty S7
+port of the core, which boots 4.3BSD and VAX/VMS V4.6: code on a kernel
+read-only page as 4.3BSD maps its text (`t71`-`t79`, what the modify
+operands' write intent broke), and the 8600 console's logical console
+(`t80`, `t81`); the logical console's memory array configuration (`t84`);
+the DZ11 (`t85`-`t87`: its registers and master clear, its scanner, its
+maintenance loop, silo and interrupts, nothing needed outside the core);
+the console reboot, CRBT (`t92`: two seconds on the core, with the
+console's `?Console Reboot Initiated` between the test's dots and its
+`PASS`), what the machine check frame's EVMQSAV holds and which registers
+a machine check puts back (`t93`), PAMACC writing the PAMM entry it
+names (`t94`), and SBI faults forced through SBIA 0's maintenance register
+as DEC's EDKAX and EDCLA force them, with the SBIA's, the DW780's and the
+RH780's fault bits, the fault interrupt and loopback (`t96`).
+(The programs that end in a processor halt other than t16's, `t22`-`t24`
+and `t49`, those that need generated disks, `t52`-`t54`, `t59`, `t83` and
+`t95`, which need the test bench's Unibus device - `t83` is a vector read
+while a device is master for a DMA burst, which hung the DW780 until Akio
+Itoh's DEUNA found it, `t95` one while the device does burst after burst,
+which held the read off past the SBI timeout until his second fix -, and
+`t88`, the DZ11's line 0 through the bench's null modem, are only run in
+simulation.)
 
 1. OSD: *Load Address* = `0x00001000`, *Start Address* = *Load address*,
    *Autostart* = Yes (the settings for `hello.bin`).
-2. *Load Program* -> `mmutest.bin`. About seven seconds later the screen
+2. *Load Program* -> `mmutest.bin`. About ten seconds later the screen
    shows:
 
 ```
@@ -1018,9 +2195,28 @@ architecture), checked against their expected results
 t00_harness....... PASS
 t01_xlate......... PASS
    ...
-t58_ubainit....... PASS
+t60_cons86........ PASS
+t61_cmode......... PASS
+   ...
+t64_cmmm.......... PASS
+t65_ldpks......... PASS
+t66_acvmod........ PASS
+t67_txidle........ PASS
+t68_queflt........ PASS
+   ...
+t82_remque_p1..... PASS
+t84_lc_arrays..... PASS
+t85_dz_regs....... PASS
+t86_dz_maint...... PASS
+t87_dz_intr....... PASS
+t92_crbt..........
+?Console Reboot Initiated
+PASS
+t93_evmqsav....... PASS
+t94_pamacc........ PASS
+t96_sbiflt........ PASS
 
-Passed: 51   Failed: 00
+Passed: 82   Failed: 00
 All tests passed.
 
 Last, t16_isnv: the CPU must halt here with code 00000004.
@@ -1255,10 +2451,8 @@ simulator gives the expected values for seeds 1 to 31 and that seed 200 set
 
 The plan for all of this, in order, is in [ROADMAP.md](ROADMAP.md).
 
-- **PDP-11 compatibility mode**, which the 8600 has (EVKAE test 3 and EVKAD
-  use it).
-- **The rest of the privileged architecture**: the 8600's console storage
-  registers (STXCS, STXDB) and the contents of its machine check frame.
+- **The rest of the privileged architecture**: the contents of the 8600's
+  machine check frame.
   Everything else is in, described in [docs/MMU.md](docs/MMU.md) and
   [docs/CIS.md](docs/CIS.md).
 - **PSL\<FPD\> for MOVTC, EDITPC and the decimal instructions.** MOVC3,
@@ -1267,17 +2461,33 @@ The plan for all of this, in order, is in [ROADMAP.md](ROADMAP.md).
   the architecture allows, and hold off interrupts until they finish: some
   tens of microseconds for EDITPC and the decimal ones, but tens of
   milliseconds for a MOVTC of 65535 bytes.
-- **Booting from disk.** The RP07s are there, but nothing loads VMB, DEC's
-  primary bootstrap, from them yet (milestone 9).
-- **Unibus devices.** The DW780 is there, but nothing is on its Unibus yet
-  (a DZ11 for more terminals is the first candidate).
-- **Terminal.** No scrolling regions (`ESC [ t;b r`), no insert/delete line, no
-  answerback (`ESC [ c`, `ESC [ 6 n`).
-- **Speed.** About 40 clocks per instruction is r-vax's microarchitecture, not
-  the memory: even a taken branch costs some 26 clocks. Widening the
-  instruction fetch - the CPU fetches one byte at a time out of a
-  single-longword buffer - is the obvious next gain. (The ALU's shifter, which
-  r-vax built bit-serial, one clock per bit, is now a one-clock barrel
+- **The 8600 console's other lines.** No remote services port (modem), no
+  environmental monitoring module, no console command strings (the logical
+  console's request 20, which diagnostics such as EDKAX use); no console
+  storage (STXCS, STXDB).
+- **Unibus devices.** A DZ11 and a DEUNA are on the DW780's Unibus. The
+  DZ11's lines 1-7 have nothing at the other end, line 0 no modem
+  control. Nothing carries the DEUNA's frames out of the FPGA yet (its
+  frame port waits for it, *Ethernet: the DEUNA*), and the maintenance
+  protocol its microcode answers on its own (loop, request ID and system
+  ID messages, remote boot) is not there. No UDA50.
+- **Terminal.** No insert/delete character (VT102), double width and height
+  lines, 132 columns, smooth scrolling or reverse screen; no answerback
+  message for Ctrl+E.
+- **Speed.** About 22 clocks per instruction is r-vax's microarchitecture,
+  not the memory. The instruction buffer prefetches and takes displacements
+  at once (*The instruction buffer*), a reference that hits the cache is
+  three clocks, microcode steps run back to back where they can, a literal
+  or register operand is one clock and a register write back none of its
+  own (*References in three clocks*, *Microcode steps back to back*,
+  *Operand specifiers and write backs in fewer clocks*, *The instruction
+  stream and the microcode, more of it at once*); what is left is mostly
+  the state machine's clock per state: a microcode step is still two after
+  a taken goto or when it needs the result of the step before, an operand
+  in memory takes its read through ARG_READ, S_READMEM and S_READMEM2, a
+  jump the fetch of its target, and every instruction S_FETCH and
+  S_DECODE. (The ALU's shifter,
+  which r-vax built bit-serial, one clock per bit, is a one-clock barrel
   shifter: REI and CHMK take about half the clocks they did, CASE and the
   bit branches about a third less.)
 
@@ -1290,7 +2500,9 @@ make -C sim nocache              # same, with the cache forced to always miss
 make -C sim cputb                # CPU, aligner, MMU, I/O side and plain memory, for tests/mmu
                                  # (with generated RP07 disks and a Unibus test device)
 make -C sim fast                 # full system, optimised harder, for long runs
+make -C sim save                 # the same with checkpoints (Verilator --savable)
 make -C sim dutb && sim/obj_du/Vdecunit 20000   # the decimal unit against a C model
+make -C sim toytb && sim/obj_toy/Vvax_toy 100000 # TODR from MiSTer's clock (vax_toy.v)
 make -C sim fputb && python3 sim/fpu_tb/vaxfp.py v.txt 20000 && sim/obj_fpu/Vfpunit v.txt
                                  # the floating point unit against an exact model
 make -C sim dqma                 # full system, SDRAM byte masks on A11/A12 (128 MB modules)
@@ -1304,6 +2516,41 @@ NOTEST=1 UNTIL="00000004" BUDGET=600000000 TTOLOG=mmu.txt \
 NOTEST=1 UNTIL="End of the floating point test" BUDGET=400000000 TTOLOG=fp.txt \
     sim/obj_fast/Vtb_top software/fptest.bin 0 ""    # the floating point test (some minutes)
 tests/evkae/run_sim.sh 1:2 4:11  # EVKAE under the Diagnostic Supervisor (sim/obj_fast)
+cp software/VAX_MINIMUM_DIAGS.dsk ds.dsk
+BOOT=1 BOOTR5=90 NOTEST=1 DISK0=ds.dsk UNTIL="DS> " BUDGET=900000000 TTOLOG=ds.txt \
+SESSION="ATTACH KA86 ABUS KA0 yes yes 0 0~|@DS> |ATTACH RH780 ABUS RH0 8 5~|@DS> |\
+ATTACH RP07 RH0 DRA0~|@DS> |SET LOAD DRA0:[SYSMAINT]~|@DS> |SELECT KA0~|@DS> |\
+LOAD EVKAE~|@DS> |START/TEST:1:2~|@End of run|@DS> " \
+    sim/obj_fast/Vtb_top software/vmb.exe 1 ""      # the OSD's Boot: VMB, DIAGBOOT, the
+                                 # supervisor from the RP07, EVKAE loaded from it (25 min)
+                                 # (LOAD EVKAD~|@DS> |START~|@End of run: EVKAD, 75 min)
+cp openvms-7.3-rp07.dsk vms.dsk
+BOOT=1 BOOTR5=80 NOTEST=1 DISK0=vms.dsk UNTIL="SYSBOOT" BUDGET=9000000000 TTOLOG=vms.txt \
+SESSION="@WBMINFO|!Cck_wbm|@job terminated|!Cck_startup|~|@Username:|SYSTEM~|\
+@Password:|VAXMISTER~|@\$ " sim/obj_save/Vtb_top software/vmb.exe 1 ""
+                                 # OpenVMS: %WBM after 280 million clocks (half an hour),
+                                 # then hours of its startup procedure; checkpoints on the way
+TERM7=1 NOTEST=1 DISK0=43bsd.dsk UNTIL="Changing root device" BUDGET=3000000000 \
+SESSION="@# |df~|@# " sim/obj_fast/Vtb_top software/43bsd/boot43_single.bin 3 ""
+                                 # 4.3BSD single user (TERM7: the OSD's Terminal 7 bits)
+TERM7=1 NOTEST=1 UARTDZ=1 UARTBAUD=9600 UARTPAR=E DISK0=43bsd.dsk \
+UNTIL="Changing root device" BUDGET=1500000000 UARTLOG=dz.txt \
+SESSION="@# |cd /dev; sh MAKEDEV dz0~|@# |echo hello > /dev/tty00~|%hello|@# |\
+cat < /dev/tty00~|!W80000000|#typed on the DZ11~^D|@typed on the DZ11|#^D|@# " \
+    sim/obj_fast/Vtb_top software/43bsd/boot43_single.bin 3 ""
+                                 # the DZ11's line 0 on the MiSTer UART (UARTDZ, the OSD's
+                                 # UART = DZ11 line 0): out and in at 9600, 7 bits, even
+                                 # parity (UARTPAR); cat's open waits for dzscan to see the
+                                 # carrier, up to a second: hence the !W before typing
+DEUNA=1 ETHLOG=1 TERM7=1 NOTEST=1 DISK0=43bsd.dsk UNTIL="Changing root device" \
+BUDGET=3000000000 SESSION="@# |/etc/ifconfig de0 10.0.2.15 netmask 255.255.255.0 up~|@# |\
+/etc/ping 10.0.2.2 56 3~|@# " sim/obj_fast/Vtb_top software/43bsd/boot43_single.bin 3 ""
+                                 # the DEUNA (DEUNA: the OSD's DEUNA On): 4.3BSD's de0
+                                 # pings the simulation's host 10.0.2.2, 3 of 3 (ETHLOG:
+                                 # every frame)
+BOOT=1 BOOTR5=80 NOTEST=1 DISK0=vms46.dsk UNTIL="VAX/VMS Version" BUDGET=3000000000 \
+SESSION="@job terminated|!W100000000|~|@Username:|SYSTEM~|@Password:|VAXMISTER~|@\$ " \
+    sim/obj_fast/Vtb_top software/vmb.exe 1 ""   # VAX/VMS V4.6: Return 2 s after STARTUP
 IMAGE=software/evkab_ds.bin TRACE=1 tests/evkae/run_sim.sh 134:144   # EVKAB's string tests
 IMAGE=software/evkac_ds.bin TRACE=1 QUICK=1 BUDGET=2000000000 \
     tests/evkae/run_sim.sh 1:98  # EVKAC, floating point (QUICK: about an hour)
@@ -1317,20 +2564,34 @@ START200=1 BUDGET=70000000 UNTIL="Hit any key" SESSION="@done!|^C|@breakpoint|5~
     sim/obj/Vtb_top software/evkaa.exe 1 "~"          # EVKAA, then Ctrl+C at the end
 RXTRACE=1 ...                                         # log every character the CPU receives
 
-cd sim && python3 term_test.py 40     # terminal against pyte's VT100 (pip install pyte)
+cd sim && python3 term_test.py 40     # terminal against pyte's VT100 (pip install pyte),
+                                      # its reports (device attributes, cursor), and the
+                                      # keyboard in the cursor key and keypad modes
 ```
 
 Startup is modelled on what MiSTer Main really does: the module size arrives,
 then the core is held in reset for 40 ms (`HPSRST=n` to change it, `NOHPSRST`
-to skip it) before the power-on test may start. `MEMFILL=0x...` or
+to skip it) before the power-on test may start; the time of day comes with
+it (`RTC="YYYY-MM-DD HH:MM:SS"`, by default 2026-11-27 10:00:00 so that runs
+repeat; `RTC=none` sends none and TODR starts at 0). `MEMFILL=0x...` or
 `MEMFILL=rand` fills the SDRAM model before power-up, like a real module's
 leftover contents. In key strings `~` is Enter, `^C` is Ctrl+C and `{` is the
-cursor-up key; in `SESSION`, `@text` waits for text to appear, `!R` is an OSD
+cursor-up key; in `SESSION`, `@text` waits for text to appear (after the
+text typed last began, and after the text the last `@` found), `!R` is an OSD
 reset, `!Wn` waits n clocks, `!Lfile` loads another program over whatever is
 running, as *Load Program* does (`!L+wfile` / `!L+rfile` first wait until the
 CPU has a write / read cycle in flight, so that the load lands on one), and
 `!Bn` / `!Sn` set *Load Address* and *Start Address* (n is the OSD option's
-index: `!B0` is 1000, `!B1` 0; `!S1` is 200) for the loads after them.
+index: `!B0` is 1000, `!B1` 0; `!S1` is 200) for the loads after them,
+`!Dfile@addr:n` writes n longwords of memory from addr (hex) into a file,
+and, with `sim/obj_save/Vtb_top`, `!Cfile` writes a checkpoint: the whole
+model, the bench's counters and console log, and copies of the mounted
+image files (`file.d0`, `file.d1`). `RESTORE=file` starts from it instead
+of powering up, with the images `DISK0` and `DISK1` name (the copies, if
+the run wrote to its images after the checkpoint), and goes on with
+`SESSION`; the program and key arguments are then not used. An operating
+system's boot that takes an hour to simulate is then run once, and what
+comes after it as often as needed.
 `PRELOAD=file@hexaddr` puts a file into memory after the memory test, as if an
 earlier program had left it there. `TTOLOG=file` writes everything the CPU
 sent to the console line into a file. `MEMDUMP=addr:count,...` prints memory
@@ -1358,6 +2619,8 @@ For finding where the core and a reference simulator part ways:
 | `EXCTRACE=1` | Every entry into the fault microcode and every halt |
 | `INTTRACE=1` | Every interrupt or exception the CPU starts, and the SCB vector it ends up with |
 | `PROFILE=1` | At the end, the clocks spent per opcode |
+| `STATEPROF=1` | At the end, the clocks spent in each state of the CPU's state machine, how many times it was entered and the clocks each time |
+| `DEUNA=1` | The DEUNA on (the OSD's *DEUNA*); at the other end of its frame port a host at 10.0.2.2 (`sim/ethpeer.h`) that answers ARP and ICMP echo requests. `ETHLOG=1` prints every frame, `DETRACE=1` the DEUNA's register references, port commands, interrupt bits and interrupts |
 
 `tb.cpp` plays the part of `hps_io`: it downloads through the ioctl port, sends
 PS/2 events, serves the disk images block by block, decodes both the internal
@@ -1393,6 +2656,22 @@ them.
 ## Credits and licenses
 
 - r-vax VAX CPU: (c) 2021 Anders Magnusson, BSD 2-Clause (`LICENSE`).
+- Akio Itoh (itoh5588) ported the core to the Digilent Arty S7-50 (his
+  branch `arty-s7` boots 4.3BSD and VAX/VMS V4.6) and sent back the fixes
+  of REMQUE and of the interrupt level, with `tests/mmu/t69`, `t70`, and
+  the tests `t71`-`t82` taken from his branch; the DW780's fix for a
+  vector read during a DMA burst is his, the DZ11,
+  `rtl/mister/vax_dz11.v`, starts from his `arty_dz11.v`, and the DEUNA,
+  `rtl/mister/vax_deuna.v`, is his `arty_deuna.v` with a frame port in
+  place of his W5500; his VAX/VMS V4.6
+  installation, `tools/vms/mkvms46.py` and `tools/vms/stabackit.py`, is
+  here as he wrote it, and `tools/bsd43/mkimage.py` follows his way through
+  the 4.3BSD installation; BSD 2-Clause.
+- 4.3BSD is the University of California's (the Computer Systems Research
+  Group, Berkeley), with AT&T's parts under Caldera's licence for ancient
+  UNIX; The Unix Heritage Society keeps its distribution. None of it is in
+  this repository: `tools/bsd43` makes a disk from your copy, and
+  `.gitignore` keeps `software/43bsd/` out.
 - MiSTer framework (`sys/`) and `dec_vax.sv`: from Template_MiSTer, GPL v2 or later.
 - Terminal font: Spleen 8x16 (c) Frederic Cambus, BSD 2-Clause
   (`rtl/mister/LICENSE.spleen`).

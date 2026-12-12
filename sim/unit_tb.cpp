@@ -1,10 +1,13 @@
 // unit_tb.cpp - unit tests for vt_term and vax_kbd.
 //   unit term <bytes.bin>      feed bytes, print screen as UTF-8 + attributes
 //   unit kbd  <events.txt> es  feed "code pressed ext" lines, print bytes (hex)
+//   unit kbd  <events.txt> us|es <bytes.bin>  the same after the terminal took
+//             bytes.bin (which can set its cursor key or keypad mode)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <string>
 #include "Vunit_top.h"
 #include "Vunit_top___024root.h"
 #include "verilated.h"
@@ -13,7 +16,9 @@ static Vunit_top *t;
 #define R (t->rootp)
 static int bells = 0;
 
+static std::string answers;              // the terminal's reports, in order
 static void tick() {
+	if (t->ans_valid) answers.push_back((char)t->ans_data);  // taken this clock
 	t->clk = 1; t->eval(); t->clk = 0; t->eval();
 	if (t->bell) bells++;
 }
@@ -48,10 +53,9 @@ int main(int argc, char **argv) {
 		}
 		fclose(f);
 		run(5000);
-		int top = R->unit_top__DOT__term__DOT__top;
 		for (int r = 0; r < 30; r++) {
 			for (int col = 0; col < 80; col++) {
-				int v = R->unit_top__DOT__term__DOT__tram[(((top + r) & 31) << 7) | col];
+				int v = R->unit_top__DOT__term__DOT__tram[(R->unit_top__DOT__term__DOT__rmap[r] << 7) | col];
 				int g = v & 0xff;
 				utf8(g < 0x20 ? gfx[g] : g);
 			}
@@ -59,7 +63,7 @@ int main(int argc, char **argv) {
 		}
 		for (int r = 0; r < 30; r++) {           // attributes: b=bold r=reverse x=both
 			for (int col = 0; col < 80; col++) {
-				int v = R->unit_top__DOT__term__DOT__tram[(((top + r) & 31) << 7) | col] >> 8;
+				int v = R->unit_top__DOT__term__DOT__tram[(R->unit_top__DOT__term__DOT__rmap[r] << 7) | col] >> 8;
 				putchar(".rbx"[v & 3]);
 			}
 			putchar('\n');
@@ -67,7 +71,21 @@ int main(int argc, char **argv) {
 		printf("cursor %d %d wrap %d bells %d bytes %d\n",
 		       R->unit_top__DOT__term__DOT__cur_r, R->unit_top__DOT__term__DOT__cur_c,
 		       R->unit_top__DOT__term__DOT__wrap, bells, n);
+		printf("answers:");
+		for (unsigned char a : answers)
+			printf(a == 0x1b ? " ESC" : " %c", a);
+		printf("\n");
 	} else {
+		if (argc > 4) {                   // the terminal's modes first
+			FILE *b = fopen(argv[4], "rb");
+			int c;
+			while ((c = fgetc(b)) != EOF) {
+				t->rx_data = c; t->rx_valid = 1; tick(); t->rx_valid = 0;
+				run(400);
+			}
+			fclose(b);
+			run(5000);
+		}
 		FILE *f = fopen(argv[2], "r");
 		int code, pr, ext, tog = 0;
 		while (fscanf(f, "%x %d %d", &code, &pr, &ext) == 3) {

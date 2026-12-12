@@ -47,6 +47,7 @@
 `define S_WRITEMEM2	8
 `define S_DECODE	10
 `define WRITEIPR	11
+`define IPRWAIT		12	/* an MTPR waits for the prefetch to end */
 `define ASETUP		13
 `define ARG_GETBWL	14
 `define ARG_ADDTO	15
@@ -58,6 +59,15 @@
 `define EXEC		21
 `define XFAULT		22	/* enter microcode for a fault, maybe restoring state */
 `define DUWAIT		23	/* a decimal or floating point unit command runs */
+/* PDP-11 compatibility mode (cmdecode.v; see "Compatibility mode" below) */
+`define CM_DECODE	24	/* the instruction word is in cm_ir */
+`define CM_NEXT		25	/* the next operand, or into the microcode */
+`define CM_SPEC		26	/* an operand specifier: its register is read */
+`define CM_MEM		27	/* a reference or register update made (cm_step) */
+`define CM_OPND		28	/* the operand's address is known */
+`define CM_SEND		29	/* the operand is done */
+`define CM_REG		30	/* the register field: R */
+`define CM_REG2		31	/* ... R OR 1 */
 
 /* WREG return states */
 `define	WREG_HALT	0
@@ -66,6 +76,7 @@
 `define	WREG_FETCH	5
 `define	WREG_ARG_INDIR	9
 `define	WREG_xENDINST	10
+`define	WREG_CM		11	/* to CM_MEM */
 
 /* READMEM return states */
 `define	RMEM_ARG_INDIR	0
@@ -73,6 +84,26 @@
 `define	RMEM_ARG_READ	4
 `define	RMEM_xARGEND	5
 `define	RMEM_xENDINST	6
+`define	RMEM_CM		7	/* to CM_MEM */
+
+/* what a compatibility mode reference was for (cm_step) */
+`define	CMS_IR		3'd0	/* the instruction word */
+`define	CMS_EA		3'd1	/* (Rn)+, -(Rn): the register updated */
+`define	CMS_PTR		3'd2	/* @(Rn)+, @-(Rn): the register updated */
+`define	CMS_DEF		3'd3	/* the operand's address read */
+`define	CMS_IDX		3'd4	/* X(Rn), @X(Rn): the index word */
+`define	CMS_VAL		3'd5	/* the operand read */
+
+/* an operand's access (cmdecode.v bacc) */
+`define	CMA_READ	2'd0
+`define	CMA_WRITE	2'd1
+`define	CMA_MODIFY	2'd2
+`define	CMA_ADDR	2'd3
+
+/* microcode entries: the compatibility mode exception (SCB 30), and the
+   table of the compatibility mode instructions (ucode.def, cm_table) */
+`define	XE_CMODE	12'd11
+`define	CM_TABLE	12'd16
 
 /* WRITEMEM return states */
 `define WMEM_MCODE	0
@@ -100,7 +131,11 @@
 `define	HALT_BUG	8'h0f	/* the CPU reached a state it should not */
 /* microcode halts (IPR_HALT): 7, 8 SCB vector<1:0> = 3, 2; A, B CHMx */
 
-module cpu(
+module cpu #(
+	/* how long the console takes to reboot when CRBT is written, in
+	   clocks (cons86.v): 2 s at 50 MHz */
+	parameter [27:0] CRBT_CLKS = 28'd100000000
+) (
 	input clk,
 	input rst,
 
@@ -136,6 +171,9 @@ module cpu(
 	output		tto_tx,
 	input		tti_rx,
 	input		halt_req,	/* console halt request (Ctrl+P, OSD) */
+	input		con_boot,	/* the console begins a bootstrap (cons86.v) */
+	input		TODR_LD_I,	/* TODR <- TODR_I: the time of year at */
+	input [31:0]	TODR_I,		/* power-up (rtl/mister/vax_toy.v) */
 	output		cpu_halted,
 	output		cpu_mcheck,
 
@@ -205,6 +243,41 @@ module cpu(
 	);
 
 	/*
+	 * Instruction prefetch. The 8600's I-box keeps the instruction stream
+	 * ahead of the instructions; here, while the state machine does not
+	 * use the bus, the longword after the instruction buffer's (itag + 1)
+	 * is read into pf_word, and S_FILLUP takes it from there in one clock
+	 * when the stream gets to it. A prefetch the MMU refuses or the MBox
+	 * cannot complete is dropped (pf_fail: not again until the stream
+	 * moves on); the stream's own fetch takes the fault or the machine
+	 * check if it ever needs that longword. The prefetched longword is
+	 * dropped when the PC is written (branches, REI, exceptions,
+	 * interrupts), when the CPU writes into it, at an MTPR (which waits,
+	 * IPRWAIT, until no prefetch is in flight: the MMU's registers and
+	 * translation buffer change only between references) and at a halt.
+	 */
+	reg [31:2]	pf_tag;		/* the longword (virtual address) */
+	reg [31:0]	pf_word;
+	reg		pf_valid;	/* pf_word holds it */
+	reg		pf_stb;		/* its read is on the bus */
+	reg [1:0]	pf_mode;	/* the access mode it is read in */
+	reg		pf_err;		/* the MBox could not complete it */
+	reg		pf_drop;	/* in flight, but no longer wanted */
+	reg		pf_fail;	/* refused: not again for this stream */
+	reg [1:0]	pf_hold;	/* clocks before the next may start */
+	/* within the clock only (blocking, on purpose) */
+	reg		pf_flush;	/* drop what is prefetched */
+	reg		pf_take;	/* S_FILLUP takes pf_word */
+	reg		pf_newtag;	/* the instruction buffer moved on */
+	reg		pf_ipr;		/* an IPR is written */
+	reg		pf_start;
+	initial begin
+		pf_valid = 1'b0; pf_stb = 1'b0; pf_err = 1'b0; pf_drop = 1'b0;
+		pf_fail = 1'b0; pf_hold = 2'd0; pf_tag = 30'd0; pf_word = 32'd0;
+		pf_mode = 2'd0;
+	end
+
+	/*
 	 * CPU to memory/IPR communications.
 	 */
 	reg [31:0]	cpu_addr, cpu_wdata;
@@ -214,21 +287,39 @@ module cpu(
 	reg		cpu_wint, cpu_probe, cpu_xpush;
 	reg [1:0]	cpu_size;
 	wire		cpu_acki;
-	assign cpu_mcheck  = mcheck;
+	/*
+	 * The bus: the state machine's references (cpu_*), the instruction
+	 * prefetch's (pf_*, below; a longword read in the current mode), or
+	 * the console's while the CPU is halted - but a prefetch that was in
+	 * flight when the CPU halted ends first. pf_err ends a prefetch the
+	 * MBox could not complete in the aligner and the MMU as a machine
+	 * check does, without the machine check.
+	 */
+	wire		con_bus;
+	assign cpu_mcheck  = mcheck | pf_err;
 	assign cpu_halted  = halted;
 	assign cpu_acki = CPU_ACK_I | mcheck;
-	assign CPU_STB_O = halted & ~(con_reg | con_ipr) ? CON_STB_I : cpu_stb;
-	assign CPU_ADR_O = halted ? CON_ADR_I : cpu_addr;
-	assign CPU_DAT_O = halted ? CON_DAT_I : cpu_wdata;
-	assign CPU_WE_O  = halted ? CON_WE_I  : cpu_write;
+	assign con_bus = halted & ~pf_stb;
+	assign CPU_STB_O = con_bus & ~(con_reg | con_ipr) ? CON_STB_I :
+	    (cpu_stb | pf_stb);
+	/* (an instruction stream fill shows its address a clock before its
+	   strobe, as the other references do: the MMU reads its translation
+	   buffer with the address on the bus) */
+	assign CPU_ADR_O = con_bus ? CON_ADR_I : pf_stb ? { pf_tag, 2'b00 } :
+	    (state == `S_FILLUP && !cpu_stb) ? { curpc[31:2], 2'b00 } :
+	    cpu_addr;
+	assign CPU_DAT_O = con_bus ? CON_DAT_I : cpu_wdata;
+	assign CPU_WE_O  = con_bus ? CON_WE_I  : cpu_write & ~pf_stb;
 
-	assign CPU_PMEM_O = halted ? con_pmem : cpu_pmem;
-	assign CPU_WINT_O = halted ? CON_WE_I : (cpu_write | cpu_wint);
-	assign CPU_PROBE_O = halted ? 1'b0 : cpu_probe;
+	assign CPU_PMEM_O = con_bus ? con_pmem : cpu_pmem & ~pf_stb;
+	assign CPU_WINT_O = con_bus ? CON_WE_I :
+	    (cpu_write | cpu_wint) & ~pf_stb;
+	assign CPU_PROBE_O = con_bus | pf_stb ? 1'b0 : cpu_probe;
 	/* a probe carries its access mode in the low bits of the write data */
-	assign CPU_MODE_O = halted ? 2'd0 : cpu_probe ? cpu_wdata[1:0] : cur_mod;
-	assign CPU_CON_O = halted;
-	assign CPU_SIZE_O = halted ? `O_LONG : cpu_size;
+	assign CPU_MODE_O = con_bus ? 2'd0 : pf_stb ? pf_mode :
+	    cpu_probe ? cpu_wdata[1:0] : cur_mod;
+	assign CPU_CON_O = con_bus;
+	assign CPU_SIZE_O = con_bus | pf_stb ? `O_LONG : cpu_size;
 
 	/*
 	 * IPR regs in LUT RAM.
@@ -257,16 +348,37 @@ module cpu(
 	 * (mc_tog): <23:16> micro-trap vector 8, <6> EHM entered clear, <5>
 	 * VMS entered set; VMS clears <5> before its REI. ACCS reads as zero:
 	 * no floating point accelerator.
+	 *
+	 * And, after the VAX Hardware Handbook, Volume 1 (1986), chapter 10
+	 * (figures 10-61, 10-62, 10-64, 10-75): MDECC (M-box data ECC) keeps
+	 * its check bit inversion bits <7:1> and reads <18:17> as ones, the
+	 * error flags and the syndrome as zeros (this memory has no ECC to
+	 * report on); MENA (M-box error enable) keeps the enables it defines,
+	 * <23:19,11:8,7:3,0>, all set at power-up and initialization as the
+	 * console leaves them after a bootstrap ("normally initialized by the
+	 * console subsystem during the bootstrap sequence"); MCCTL (M-box MCC
+	 * control) keeps <13:8> and <1:0>; ESPA (E-box scratch pad address,
+	 * write-only) selects what ESPD reads: the machine check frame that
+	 * the error handling microcode builds in scratch pad 17-2D (EK-8600S-
+	 * MM-004 appendix K gives each field's location; see mc_frame).
 	 */
 	reg [3:0]	cswp;
 	reg [14:0]	mdctl;
 	reg [9:0]	merg;
 	reg [31:0]	ehsr;
+	reg [7:1]	mdecc;
+	reg [23:0]	mena;
+	reg [13:0]	mcctl;
+	reg [7:0]	espa;
 	reg		mc_tog, mc_tog_q;
 	initial cswp = 4'd0;
 	initial mdctl = 15'd0;
 	initial merg = 10'd0;
 	initial ehsr = 32'd0;
+	initial mdecc = 7'd0;
+	initial mena = 24'hF80FF9;
+	initial mcctl = 14'd0;
+	initial espa = 8'd0;
 	initial mc_tog = 1'b0;
 	initial mc_tog_q = 1'b0;
 	always @(posedge clk) begin
@@ -274,17 +386,25 @@ module cpu(
 		if (rst) begin
 			merg <= 10'd0;
 			ehsr <= 32'd0;
+			mena <= 24'hF80FF9;
 		end else if (mc_tog != mc_tog_q)
 			ehsr <= (ehsr & ~32'h00FF0040) | 32'h00080020;
 		else if (ipr_write || state == `WRITEIPR)
 			case (ipr_regaddr)
 			`IPR_CSWP:	cswp <= ipr_regwdata[3:0];
+			`IPR_MDECC:	mdecc <= ipr_regwdata[7:1];
+			`IPR_MENA:	mena <= ipr_regwdata[23:0] & 24'hF80FF9;
 			`IPR_MDCTL:	mdctl <= ipr_regwdata[14:0] & 15'h6F0F;
+			`IPR_MCCTL:	mcctl <= ipr_regwdata[13:0] & 14'h3F03;
 			`IPR_MERG:	merg <= { ipr_regwdata[12:9], ipr_regwdata[5:0] };
 			`IPR_EHSR:	ehsr <= ipr_regwdata;
+			`IPR_ESPA:	espa <= ipr_regwdata[7:0];
 			default:	;
 			endcase
 	end
+	/* MDECC as it reads, in the register and in the machine check frame */
+	wire [31:0]	mdecc_rd = { 13'b0, 2'b11, 9'b0, mdecc, 1'b0 };
+	wire [31:0]	esp_dat;	/* ESPD, see mc_frame */
 
 	/*
 	 * The registers that processor initialization sets (SRM, System
@@ -319,36 +439,7 @@ module cpu(
 	initial pamloc = 10'd0;
 	wire [31:0]	icr, ipr_val_tmp, todr;
 	wire		iccs_err, iccs_int, iccs_ie, iccs_run;
-	wire		txcs_rdy, txcs_ie;
-	wire		rxcs_rdy, rxcs_ie;
-	wire [7:0]	rxdb;
-	/* the 8600's console subchannels (see "Write to console") */
-	reg  [3:0]	tx_en;			// TXCS<19:16>
-	initial tx_en = 4'b0001;
-	// halted, the console monitor (console.v) uses TXCS/TXDB/RXCS/RXDB:
-	// for it there is only the console terminal
-	wire		con_side = (state == `S_HALT);
-	function [3:0] tx_sel;
-		input [3:0] en;
-		tx_sel = en[3] ? 4'd3 : en[2] ? 4'd2 : en[1] ? 4'd1 :
-		    en[0] ? 4'd0 : 4'hF;
-	endfunction
-	wire [3:0]	tx_id = con_side ? 4'd0 : tx_sel(tx_en);
-	wire		tx_done = (tx_id == 4'd0) ? txcs_rdy : 1'b1;
-	wire		lc_rx = lc_done && !con_side;	// RXDB: the LC's byte
-	wire		tx_intreq_ct, rx_intreq_ct;	// constx, consrx
-	reg		tx_xint;		// TX: DONE for another line
-	reg		tx_xpend;		// such a line took TXDB
-	reg		tx_ack_l;		// tx_intack a clock ago
-	reg  [7:0]	lc_buf [0:3];		// the answer, sent from the top
-	reg  [2:0]	lc_n;			// bytes of it still to send
-	reg		lc_done;		// one of them is in RXDB
-	reg  [7:0]	lc_byte;
-	reg		lc_wtx;			// wrtxdb_lc a clock ago
-	reg		lc_intreq, lc_last;
-	reg		lc_rd;			// RXDB read while lc_done
-	wire		rdrxdb_any;
-	reg		rx_intack;
+	wire [31:0]	con_txcs, con_rxcs, con_rxdb;	/* cons86.v */
 
 	assign ipr_val_tmp = ipr_reg[ipr_regaddr[5:0]];
 
@@ -362,17 +453,18 @@ module cpu(
 		`IPR_ICCS: ipr_val =
 		    { iccs_err, 23'b0, iccs_int, iccs_ie, 5'b0, iccs_run };
 		`IPR_TODR: ipr_val = todr;
-		/* the 8600's console subchannels (see "Write to console") */
-		`IPR_TXCS: ipr_val = { 12'h0, tx_en, 4'h0, tx_id, tx_done,
-		    txcs_ie, 6'b0 };
-		`IPR_RXCS: ipr_val = { 24'b0, rxcs_rdy | lc_rx, rxcs_ie, 6'b0 };
-		`IPR_RXDB: ipr_val = lc_rx ? { 12'h0, 4'b1101, 4'h0, 4'd3, lc_byte } :
-		    { 12'h0, 4'b1101, 8'h0, rxdb };
+		`IPR_TXCS: ipr_val = con_txcs;
+		`IPR_RXCS: ipr_val = con_rxcs;
+		`IPR_RXDB: ipr_val = con_rxdb;
 		`IPR_PAMACC: ipr_val = { 2'b0, pamloc, 15'b0, PAMM_I };
 		`IPR_PAMLOC: ipr_val = { 2'b0, pamloc, 20'b0 };
 		`IPR_CSWP: ipr_val = { 28'b0, cswp };
+		`IPR_MDECC: ipr_val = mdecc_rd;
+		`IPR_MENA: ipr_val = { 8'b0, mena };
 		`IPR_MDCTL: ipr_val = { 17'b0, mdctl };
+		`IPR_MCCTL: ipr_val = { 18'b0, mcctl };
 		`IPR_EHSR: ipr_val = ehsr;
+		`IPR_ESPD: ipr_val = esp_dat;
 		`IPR_MERG: ipr_val = { 19'b0, merg[9:6], ipr_mapen, 2'b0, merg[5:0] };
 		`IPR_ACCS: ipr_val = 32'b0;
 		`IPR_ASTLVL: ipr_val = { 29'b0, ipr_astlvl };
@@ -384,6 +476,7 @@ module cpu(
 		`IPR_MMPAR: ipr_val = { MMU_TNV_I, 28'b0, MMU_PAR_I };
 		`IPR_ARITH: ipr_val = { 28'b0, afault_code != 4'd0 ? afault_code :
 		    arith_code != 4'd0 ? arith_code : 4'd1 };
+		`IPR_CMCODE: ipr_val = { 29'b0, cm_code };
 		default: ipr_val = ipr_regaddr[6:4] == 3'b110 ? du_rd :
 		    ipr_regaddr[6:4] == 3'b101 ? fpu_rd : ipr_val_tmp;
 		endcase
@@ -438,8 +531,8 @@ module cpu(
 	/*
 	 * The physical address memory map itself (one 5-bit code per
 	 * megabyte) is in the MBox, vax_io.v, which watches the IPR writes:
-	 * MTPR PAMACC writes the code for the megabyte PAMLOC<29:20> selects,
-	 * MFPR PAMACC reads it back (PAMM_I).
+	 * MTPR PAMACC writes its code <4:0> into the entry its own <29:20>
+	 * names, MFPR PAMACC reads the entry PAMLOC<29:20> selects (PAMM_I).
 	 */
 	always @(posedge clk)
 		if (rst)
@@ -458,6 +551,9 @@ module cpu(
 	reg		argp_isreg[1:0];
 	reg [3:0]	argp_regnum[1:0];
 	reg [1:0]	argp_size[1:0];
+	/* the destination is the E-box's: an implied operand (a_emul) or
+	   one the microcode computed, not a specifier (see ebox_va) */
+	reg		argp_ebox[1:0];
 /* verilator lint_on UNDRIVEN */
 /* verilator lint_on UNUSED */
 
@@ -473,6 +569,8 @@ module cpu(
 	reg		psl_is, psl_fpd;
 	reg		psl_tp;		/* PSL<TP>, trace pending */
 initial psl_tp = 1'b0;
+	reg		psl_cm;		/* PSL<CM>, PDP-11 compatibility mode */
+initial psl_cm = 1'b0;
 	reg [1:0]	cur_mod, prv_mod;
 	reg [4:0]	psl_ipl;
 	reg [7:0]	psw;
@@ -480,8 +578,8 @@ initial psl_is = 1'b1;
 initial psl_fpd = 1'b0;
 initial psl_ipl = 5'h1f;
 	wire [31:0]	psl;
-	assign psl = 
-	    { 1'b0, psl_tp, 2'd0, psl_fpd, psl_is, cur_mod, prv_mod, 1'b0, psl_ipl,
+	assign psl =
+	    { psl_cm, psl_tp, 2'd0, psl_fpd, psl_is, cur_mod, prv_mod, 1'b0, psl_ipl,
 	      8'b0, psw };
 
 /* verilator lint_on UNDRIVEN */
@@ -498,6 +596,94 @@ initial psl_ipl = 5'h1f;
 	 */
 	reg		ext_op;
 	initial ext_op = 1'b0;
+
+	/*
+	 * PDP-11 compatibility mode (VAX Architecture Reference Manual,
+	 * chapter 9), entered by REI with PSL<CM> set and left by an exception
+	 * or an interrupt. With PSL<CM> set S_FETCH starts a compatibility
+	 * mode instruction (cm_inst): its word is read at PC as data - the
+	 * instruction buffer is not used, so that a program may write the
+	 * instructions it is about to execute -, decoded by cmdecode.v, and
+	 * the operand specifiers it has are evaluated here (CM_* states) as
+	 * the eight PDP-11 addressing modes do; then the microcode routine of
+	 * the instruction runs (cm_table in ucode.def). While cm_inst is set
+	 * the machine is a 16-bit one: the microcode reads the registers'
+	 * low words (crv), registers are written as words (the upper half
+	 * cleared, which the ARM allows), and addresses (cpuaddr, and those
+	 * evaluated here) are 16 bits, zero extended - compatibility mode
+	 * references the first 64 KB of P0 space, in user mode. A word
+	 * reference to an odd address is the odd address abort. The faults
+	 * - reserved instruction, BPT, IOT, EMT, TRAP, illegal instruction -
+	 * and the odd address abort enter the microcode at XE_CMODE with the
+	 * registers, PC and PSL as at the start of the instruction, the type
+	 * code in IPR_CMCODE; memory management faults and machine checks do
+	 * the same as in VAX mode. R7 and R8-R14 are not touched; the PC is
+	 * R15<15:0>.
+	 */
+	reg		cm_inst;	/* a compatibility mode instruction runs */
+	reg [15:0]	cm_ir;		/* its instruction word */
+	reg [2:0]	cm_code;	/* the exception type code (IPR_CMCODE) */
+	reg [2:0]	cm_step;	/* what the reference made was for (CMS_*) */
+	reg [2:0]	cm_ph;		/* the next operand phase (CM_NEXT) */
+	reg		cm_slot;	/* the specifier is operand B (else A) */
+	reg [5:0]	cm_spec;	/* the specifier: mode <5:3>, register <2:0> */
+	reg [1:0]	cm_acc;		/* its access (CMA_*) */
+	reg		cm_sb;		/* its size: a byte (else a word) */
+	reg [15:0]	cm_ea;		/* its address */
+	reg [31:0]	cm_val;		/* its value, sign extended */
+	reg		cm_isreg;	/* it is a register (mode 0) */
+	initial cm_inst = 1'b0;
+	initial cm_code = 3'd0;
+
+	wire [5:0]	cmd_cls;
+	wire		cmd_flt, cmd_bsz, cmd_rts, cmd_movb, cmd_ccnz;
+	wire [2:0]	cmd_fcode;
+	wire [1:0]	cmd_a, cmd_b, cmd_bacc, cmd_r, cmd_ccv, cmd_ccc;
+	wire [31:0]	cmd_brdisp;
+
+	cmdecode cmdecode(
+		.ir(cm_ir),
+		.n(psw[`PSL_N]),
+		.z(psw[`PSL_Z]),
+		.v(psw[`PSL_V]),
+		.c(psw[`PSL_C]),
+		.cls(cmd_cls),
+		.flt(cmd_flt),
+		.fcode(cmd_fcode),
+		.bsz(cmd_bsz),
+		.a(cmd_a),
+		.b(cmd_b),
+		.bacc(cmd_bacc),
+		.r(cmd_r),
+		.rts(cmd_rts),
+		.movb(cmd_movb),
+		.ccnz(cmd_ccnz),
+		.ccv(cmd_ccv),
+		.ccc(cmd_ccc),
+		.brdisp(cmd_brdisp)
+	);
+
+	/* PDP-11 register n: VAX R0-R6, R15 for R7 (PC) */
+	function [3:0] cm_map;
+		input [2:0]	n;
+		cm_map = (n == 3'd7) ? 4'hF : { 1'b0, n };
+	endfunction
+	/* the register field (microcode right operands cmr, cmr1) */
+	wire [2:0]	cm_rf = cmd_rts ? cm_ir[2:0] : cm_ir[8:6];
+	wire [3:0]	cm_r = cm_map(cm_rf);
+	wire [3:0]	cm_r1 = cm_map(cm_rf | 3'd1);
+	/* operand A's and B's specifiers */
+	wire [5:0]	cm_aspec = cmd_a == 2'd1 ? cm_ir[11:6] :
+			    cmd_a == 2'd2 ? cm_ir[5:0] : 6'o26;	/* (SP)+ */
+	wire [5:0]	cm_bspec = cmd_b == 2'd1 ? cm_ir[5:0] : 6'o46;	/* -(SP) */
+	/* the specifier's register */
+	wire [3:0]	cm_srn = cm_map(cm_spec[2:0]);
+	/* (Rn)+, -(Rn): the operand's size, but 2 for SP and PC */
+	wire [15:0]	cm_inc = (cm_sb && cm_spec[2:1] != 2'b11) ? 16'd1 : 16'd2;
+	/* a compatibility mode reference reads the I-stream (for the
+	   machine check frame) */
+	wire		cm_ifetch = cm_inst &&
+			    (cm_step == `CMS_IR || cm_step == `CMS_IDX);
 
 	reg		writeback, writeback2;
 	reg		fpd_active;	/* microcode can save its state if a fault hits */
@@ -620,15 +806,17 @@ initial fpd_active = 1'b0;
 	reg [15:0] mchk_cnt;
 
 	/*
-	 * Console halt request (Ctrl+P or the OSD): taken at the next
-	 * instruction boundary, halt code 11. Ignored while already halted.
+	 * Console halt request (Ctrl+P or the OSD), or the logical console's
+	 * CPU reboot request (cons86.v): taken at the next instruction
+	 * boundary, halt code 11. Ignored while already halted.
 	 */
 	reg halt_pend;
+	wire con_reboot;
 	initial halt_pend = 1'b0;
 	always @(posedge clk)
 		if (rst || halted)
 			halt_pend <= 1'b0;
-		else if (halt_req)
+		else if (halt_req || con_reboot)
 			halt_pend <= 1'b1;
 	wire isvalid, anyfault;
 	assign halted = (state == `S_HALT) || manhalt;
@@ -645,9 +833,39 @@ initial fpd_active = 1'b0;
 	 * find the machine hung).
 	 */
 	reg		mc_hang, mc_we, mc_ifetch;
-	reg [31:0]	mc_va, mc_viba, mc_pc, mc_ehmsts;
+	reg [31:0]	mc_va, mc_viba, mc_pc, mc_ehmsts, mc_vmq;
 	reg [4:0]	mc_idx;		/* IPR_MCFRAME: longword selected */
 	initial mc_hang = 1'b0;
+
+	/*
+	 * EVMQSAV, the E-box's virtual address / multiplier quotient register:
+	 * "During EBox port requests this register contains the virtual
+	 * address that was acknowledged by the MBox (PA ACK)" (EK-8600S-MM-
+	 * 004 appendix K). The E-box's own references are the microcode's:
+	 * the implied operands (a BSBB's or a PUSHL's push, an RSB's pop),
+	 * exception frames, REI, CALLS and the string instructions; the
+	 * specifiers' reads and their results' writes are the I-box's (its
+	 * port). r-vax decodes the implied operands as specifiers that the
+	 * microcode supplies (a_emul), so they are told apart here. DEC's
+	 * EDKAX (test 2) finds no part of the address of a MOVL, TSTL or a
+	 * MOVL result that ran into non-existent memory or a bad I/O address
+	 * in the frame - only an address of its own stack, below 1 MB - and
+	 * the address of a BSBB's push that did, FFFFFFF8 with SP at
+	 * FFFFFFFC.
+	 */
+	reg [31:0]	ebox_va;
+	reg		wb_ebox, rd_ebox;	/* see argp_ebox */
+	initial ebox_va = 32'd0;
+	wire		ebox_ref =
+	    ((state == `S_READMEM || state == `S_READMEM2) &&
+	     (rmemstate == `RMEM_PREEXEC ||
+	      (rmemstate == `RMEM_ARG_READ && rd_ebox))) ||
+	    ((state == `S_WRITEMEM || state == `S_WRITEMEM2) &&
+	     (wmemstate == `WMEM_PREEXEC || wmemstate == `WMEM_MCODE ||
+	      (wmemstate == `WMEM_xENDINST && wb_ebox)));
+	always @(posedge clk)
+		if (CPU_STB_O && ebox_ref)
+			ebox_va <= cpu_addr;
 
 	always @(posedge clk) begin
 		if (rst || CPU_STB_O == 0) begin
@@ -657,20 +875,23 @@ initial fpd_active = 1'b0;
 			mchk_cnt <= 0;	/* a bus cycle done, or a translation fault */
 		else if (CPU_ACK_I == 0)
 			mchk_cnt <= mchk_cnt + 1;
-		if (CPU_STB_O && IO_ERR_I && !mcheck) begin
+		if (CPU_STB_O && IO_ERR_I && !mcheck && !pf_stb) begin
 			mcheck <= 1;
 			mc_hang <= 0;
 			mc_we <= cpu_write;
-			mc_ifetch <= (state == `S_FILLUP);
+			/* an instruction fetch (in compatibility mode: the
+			   instruction word or an index word) */
+			mc_ifetch <= (state == `S_FILLUP) || cm_ifetch;
 			mc_va <= cpu_addr;
-			mc_viba <= (state == `S_FILLUP) ? cpu_addr :
+			mc_vmq <= ebox_va;
+			mc_viba <= (state == `S_FILLUP || cm_ifetch) ? cpu_addr :
 			    { itag, 2'b00 };
 			mc_pc <= oldpc;
 			/* EHMSTS: the error handling microcode's copy of EHSR,
 			   EHM entered, micro-trap vector 8 */
 			mc_ehmsts <= { ehsr[7], 1'b1, 1'b0, ehsr[4], ehsr[3:0],
 			    ehsr[31:27], ehsr[26], ehsr[25], 1'b0, 8'h08, 8'h00 };
-		end else if (CPU_STB_O && &mchk_cnt && !mcheck) begin
+		end else if (CPU_STB_O && &mchk_cnt && !mcheck && !pf_stb) begin
 			mcheck <= 1;
 			mc_hang <= 1;
 		end
@@ -708,8 +929,22 @@ initial fpd_active = 1'b0;
 	 * whatever its microcode wrote before the fault (the 8600 keeps a
 	 * register log in its I-box for the same purpose). Instructions that
 	 * save their progress with PSL<FPD> set are not restored.
+	 *
+	 * A machine check puts back less (xmc_rlog): the 8600's error
+	 * handling microcode "rolls back the RLog and PCs" (Fault Isolation
+	 * Manual, EK-8600S-MM-004, 1-5), the I-box's register log, which
+	 * holds what the specifiers changed - ibox_dirty here, the explicit
+	 * specifiers' autoincrements and autodecrements (and compatibility
+	 * mode's). What the E-box changed stays: the microcode's own
+	 * register writes, the implied operands' (a BSBB's push leaves SP
+	 * decremented when the push fails, as DEC's EDKAX, test 2, expects),
+	 * the results.
 	 */
 	reg [31:0]	gshadow[14:0];
+	reg [14:0]	ibox_dirty;
+	reg		wreg_emul;	/* ARG_ADDTO's S_WREG: an implied operand */
+	reg		xmc_rlog;
+	initial xmc_rlog = 1'b0;
 	reg		xrestore;
 	reg [11:0]	xentry;
 	reg		xhalt;		/* XFAULT ends in a halt (IPR_HALT<8>) */
@@ -720,16 +955,40 @@ initial fpd_active = 1'b0;
 		if (state == `S_FETCH)
 			for (gi = 0; gi < 15; gi = gi + 1)
 				gshadow[gi] <= general_reg[gi];
-
 	always @(posedge clk)
-		if (state == `S_WREG)
-			general_reg[greg_wregnum] <= greg_wbdata;
+		if (state == `S_FETCH)
+			ibox_dirty <= 15'd0;
+		else if (state == `S_WREG && greg_wregnum != `REG_PC &&
+		    (wregstate == `WREG_CM ||
+		     (wregstate == `WREG_ARG_INDIR && !wreg_emul)))
+			ibox_dirty[greg_wregnum] <= 1'b1;
+
+	/* in compatibility mode a register is written as a word */
+	wire [31:0]	greg_wbval = cm_inst ? { 16'b0, greg_wbdata[15:0] } :
+			    greg_wbdata;
+	/*
+	 * One write port: S_WREG, or ENDINST writing a register operand back
+	 * itself (ewb_we, below), without an S_WREG and a second ENDINST.
+	 */
+	wire		ewb_we;
+	wire [3:0]	ewb_num;
+	wire [31:0]	ewb_val;
+	wire		rf_we = state == `S_WREG || ewb_we;
+	wire [3:0]	rf_num = state == `S_WREG ? greg_wregnum : ewb_num;
+	wire [31:0]	rf_val = state == `S_WREG ? greg_wbval : ewb_val;
+	always @(posedge clk)
+		if (rf_we)
+			general_reg[rf_num] <= rf_val;
 		else if (state == `XFAULT && xrestore)
 			for (gi = 0; gi < 15; gi = gi + 1)
-				general_reg[gi] <= gshadow[gi];
+				if (!xmc_rlog || ibox_dirty[gi])
+					general_reg[gi] <= gshadow[gi];
 	wire [31:0] cur_reg_val;
 	assign cur_reg_val =
 	    (greg_addr == `REG_PC ? curpc : general_reg[greg_addr]);
+	/* X(Rn), @X(Rn): Rn plus the index word just read (PC: past it) */
+	wire [15:0]	cm_xea = cur_reg_val[15:0] +
+			    (cm_srn == 4'hF ? 16'd2 : 16'd0) + rmem_dat[15:0];
 
 	/* "microcode" */
 	wire [8:0]	i_argoff, a_argoff;	/* argument ROM address */
@@ -751,6 +1010,7 @@ initial fpd_active = 1'b0;
 	wire		a_fpu;		/* floating: read into an FPU slot */
 	wire [2:0]	a_fmt;		/* its format: 0 F, 1 D, 2 G, 3 H */
 	reg [8:0]	acounter;
+	wire		a_quick;	/* a literal or register operand in ASETUP */
 	reg [7:0]	curarg;
 
 	wire		s_eoi;
@@ -759,16 +1019,19 @@ initial fpd_active = 1'b0;
 	wire		s_resopflt, s_wipr, s_wmem, s_wreg, s_use8, s_use16;
 	wire [1:0]	s_size;
 	wire		s_wint, s_probe, s_xpush, i_fpdok;
+	wire		s_cmsz;		/* the ALU at the compatibility mode operand size */
 	wire [3:0]	s_dest;
 	wire [11:0]	i_stepoff;
-	wire [3:0]	s_op, s_left, s_right;
+	wire [3:0]	s_op, s_fop, s_left, s_right;
+	wire		s_eload;
 	wire [15:0]	s_const, s_addr;
 	reg [11:0]	scounter, s_stepoff;
 	reg		s_enable;
 
 	assign i_enable = (state == `S_FETCH) && isvalid;
-	assign a_enable = (state == `S_DECODE) || (state == `ARGEND);
-	assign a_argoff = (state == `S_DECODE) ? i_argoff : acounter;
+	assign a_enable = (state == `S_DECODE) || (state == `ARGEND) || a_quick;
+	assign a_argoff = (state == `S_DECODE) ? i_argoff :
+	    a_quick ? acounter + 9'd1 : acounter;
 	assign arg_aR = a_argcode[2];
 	assign arg_aW = a_argcode[1];
 	assign arg_aA = a_argcode[0];
@@ -808,6 +1071,8 @@ initial fpd_active = 1'b0;
 
 		.s_enable(s_enable),
 		.s_stepoff(s_stepoff),
+		.s_eload(s_eload),
+		.s_fop(s_fop),
 
 		.s_left(s_left),
 		.s_right(s_right),
@@ -836,6 +1101,7 @@ initial fpd_active = 1'b0;
 		.s_wint(s_wint),
 		.s_probe(s_probe),
 		.s_xpush(s_xpush),
+		.s_cmsz(s_cmsz),
 
 		.s_const(s_const),
 		.s_addr(s_addr),
@@ -922,6 +1188,33 @@ initial fpd_active = 1'b0;
 	wire [1:0]	arg_last_wd = a_octa ? 2'd3 :
 			    a_argsz == `O_QUAD ? 2'd1 : 2'd0;
 
+	/*
+	 * A literal or register operand in one clock: ASETUP does what
+	 * ARG_READ and ARGEND would - the value into its argument slot, the
+	 * register as a write operand's location - and reads the directive
+	 * of the next operand (a_enable). Not for a quadword or an octaword
+	 * (two or four registers), an operand of the floating point unit (it
+	 * takes them in ARGEND), an index base (a reserved addressing mode
+	 * anyway), an address operand, or a register the microcode reads for
+	 * an implied operand (a_emul: the register's number is not the byte
+	 * at PC, which ASETUP reads the register file with).
+	 */
+	wire		a_lit = cur_mux[7:6] == 2'b00;
+	wire		a_rmode = cur_mux[7:4] == 4'h5;
+	assign		a_quick = state == `ASETUP && (a_emul || isvalid) &&
+			    !(!a_emul && resad_spec) && (a_lit || a_rmode) &&
+			    !spec_idx && arg_last_wd == 2'd0 && !a_fpu &&
+			    !arg_aA && !(a_emul && a_rmode && arg_aR);
+	/* its value, sign extended to the operand's size as cra does */
+	wire [31:0]	q_raw = a_lit ? { 26'd0, cur_mux[5:0] } : cur_reg_val;
+	reg [31:0]	q_val;
+	always @*
+		case (a_argsz)
+		`O_BYTE: q_val = { {24{q_raw[7]}}, q_raw[7:0] };
+		`O_WORD: q_val = { {16{q_raw[15]}}, q_raw[15:0] };
+		default: q_val = q_raw;
+		endcase
+
 	/* double mux for arguments */
 	reg [31:0]	cra, arg_rv;
 	always @*
@@ -945,6 +1238,68 @@ initial fpd_active = 1'b0;
 	reg delay_halt;
 	wire [31:0] pc_plus_1;
 	assign pc_plus_1 = curpc + 1;
+
+	/*
+	 * A displacement (byte, word or longword: modes A-F) in one clock,
+	 * when all of it is in the instruction buffer and the prefetched
+	 * longword after it - the eight bytes of the 8600's I-box - instead
+	 * of a byte a clock. disp_n: its bytes (from arg_rdbmsk, set in
+	 * ASETUP); disp_ok: they are all there; disp_val: sign extended;
+	 * disp_next: they run into the prefetched longword.
+	 */
+	wire [2:0]	disp_n = arg_rdbmsk[3] ? 3'd4 : arg_rdbmsk[1] ? 3'd2 : 3'd1;
+	wire [3:0]	disp_end = { 2'b00, curpc[1:0] } + { 1'b0, disp_n };
+	wire		disp_next = disp_end > 4'd4;
+	/*
+	 * w_pf: PC has run past the instruction buffer into the prefetched
+	 * longword (its last byte was taken before the prefetch was back).
+	 * Then that longword is the window, for a displacement, an immediate
+	 * or an absolute address all in it, and it becomes the instruction
+	 * buffer in the same clock (no S_FILLUP to take it first).
+	 */
+	wire		w_pf = !isvalid && pf_valid && pf_tag == curpc[31:2];
+	wire		disp_ok = bcnt == 4'd1 && arg_sh[0] &&
+	    ((isvalid && (!disp_next || (pf_valid && pf_tag == itag + 30'd1))) ||
+	     (w_pf && !disp_next));
+	wire [63:0]	disp_win = w_pf ?
+	    { 32'd0, pf_word } >> { curpc[1:0], 3'b000 } :
+	    { pf_word, inslword } >> { curpc[1:0], 3'b000 };
+	wire [31:0]	disp_val = arg_rdbmsk[3] ? disp_win[31:0] :
+	    arg_rdbmsk[1] ? { {16{disp_win[15]}}, disp_win[15:0] } :
+	    { {24{disp_win[7]}}, disp_win[7:0] };
+
+	/*
+	 * The operand's address at once, in ARG_GETBWL: a displacement mode
+	 * that is not deferred (A, C, E, PC-relative too) with all of its
+	 * displacement in the buffer (disp_ok), register deferred (6), and
+	 * absolute (9F), its address the longword at PC; and an immediate
+	 * operand (8F) of up to a longword, which is the operand itself, at
+	 * PC. An address or write operand is done then (ARGEND); a read or
+	 * modify operand goes on to ARG_READ for its read, and so does an
+	 * indexed one or a quadword, which ARG_READ finishes (the index is
+	 * added there). Before, every one of these took ARG_ADDTO and
+	 * ARG_INDIR, and the immediate and absolute ones a read of the
+	 * instruction stream through memory as well, as (PC)+ and @(PC)+.
+	 */
+	wire		g_pc = cur_reg_num_save == 4'hf;
+	wire [31:0]	g_base = g_pc ? curpc + { 29'd0, disp_n } : cur_reg_val;
+	wire		g_disp = disp_ok && !arg_indir;
+	wire		g_rdef = curarg[7:4] == 4'h6;
+	/* the bytes at PC: four (absolute) or the operand's (immediate) */
+	wire [2:0]	g_n = curarg[4] ? 3'd4 : a_argsz == `O_BYTE ? 3'd1 :
+			    a_argsz == `O_WORD ? 3'd2 : 3'd4;
+	wire [3:0]	g_end = { 2'b00, curpc[1:0] } + { 1'b0, g_n };
+	wire		g_next = g_end > 4'd4;
+	wire		g_win = (isvalid &&
+			    (!g_next || (pf_valid && pf_tag == itag + 30'd1))) ||
+			    (w_pf && !g_next);
+	wire		g_abs = curarg == 8'h9f && !a_emul && g_win;
+	wire		g_imm = curarg == 8'h8f && !a_emul && g_win && arg_aR &&
+			    !arg_aW && !arg_aA && arg_last_wd == 2'd0 && !spec_idx;
+	wire		g_ea = g_disp || g_rdef || g_abs;
+	wire [31:0]	g_addr = g_abs ? disp_win[31:0] :
+			    g_rdef ? cur_reg_val : disp_val + g_base;
+	wire		g_done = !spec_idx && arg_last_wd == 2'd0 && !arg_aR;
 
 `ifdef DBGCNT
 `ifdef notdef
@@ -991,9 +1346,12 @@ initial debug = 0;
 		.neg(alu_neg),
 		.ovf(alu_ovf),
 		/* the instruction's operand size, not in the interrupt and
-		   exception microcode that may follow it */
-		.use8(s_use8 | (i_use8 & ~doing_intr)),
-		.use16(s_use16 | (i_use16 & ~doing_intr)),
+		   exception microcode that may follow it; in compatibility mode
+		   (no instruction ROM row) the steps marked cmsz take it */
+		.use8(s_use8 | (i_use8 & ~doing_intr & ~cm_inst) |
+		    (s_cmsz & cm_inst & cmd_bsz)),
+		.use16(s_use16 | (i_use16 & ~doing_intr & ~cm_inst) |
+		    (s_cmsz & cm_inst & ~cmd_bsz)),
 		.cry(alu_cry),
 		.zero(alu_zero),
 		.ures(alu_ures),
@@ -1006,6 +1364,123 @@ initial debug = 0;
 	    ((s_nzcond == 0 && s_zcond == 0 && s_ncond == 0 && s_nncond == 0) ||
 	    (s_zcond && alu_zero) || (s_nzcond && alu_zero == 0) ||
 	    (s_ncond && alu_neg) || (s_nncond && alu_neg == 0));
+
+	/*
+	 * Steps back to back. PREEXEC selects a step's operands and reads the
+	 * step after it, so while one step executes (EXEC) the next one's word
+	 * is out of the RAM (ucode.v) and its operands can be selected in the
+	 * same clock: it executes in the next clock, with no PREEXEC between
+	 * them (u_skip). Only when the step goes on to the next in sequence -
+	 * no goto taken (below), no memory, register or IPR reference, not the
+	 * instruction's last - and the next step's operands are nothing this
+	 * one changes (opnd_dep: that would be read a clock too early); MUL
+	 * and DIV, which take several clocks, keep their PREEXEC on both sides
+	 * (the ALU's strobe drops between them and the steps around them).
+	 * All of this comes from registers, not from the ALU's result - but
+	 * for whether a conditional goto is taken, which only decides between
+	 * EXEC and PREEXEC for the next clock (u_skip, below).
+	 */
+	function opnd_dep;
+		input [3:0]	src;
+		input		left;
+		input [3:0]	dest;
+		input		sav;	/* this step saves condition codes */
+		input		move2;	/* argd[1] <= arg[2] in every EXEC */
+		begin
+			casez (src)
+			4'b00??: opnd_dep = dest == { 2'b01, src[1:0] };
+			4'b010?: opnd_dep = dest == { 3'b001, src[0] } ||
+			    (src[0] && move2);
+			4'b011?: opnd_dep = dest == { 3'b100, src[0] };
+			4'b1000: opnd_dep = dest == 4'd1 || dest == 4'd13;
+			/* left only (the right's 1010-1101 are fixed values):
+			   an IPR (RXDB is read once, in PREEXEC), the register
+			   of cur_reg_num_save, the flags word, alu_upper_res */
+			4'b1010: opnd_dep = left;
+			4'b1011: opnd_dep = left && (dest == 4'd10 || dest == 4'd1);
+			4'b1101: opnd_dep = left && (sav || dest == 4'd1 ||
+			    dest == 4'd8 || dest == 4'd9);
+			4'b1110: opnd_dep = left;
+			default: opnd_dep = 1'b0;
+			endcase
+		end
+	endfunction
+	wire		u_move2 = i_move2 && !doing_intr && !cm_inst;
+	wire		u_sav = s_savv | s_savc | s_savnz;
+	wire		u_dep = opnd_dep(s_left, 1'b1, s_dest, u_sav, u_move2) |
+			    opnd_dep(s_right, 1'b0, s_dest, u_sav, u_move2);
+	wire		u_multi = s_op == `ALU_MUL || s_op == `ALU_DIV ||
+			    s_fop == `ALU_MUL || s_fop == `ALU_DIV;
+	/*
+	 * A conditional goto is taken to be not taken: the next step's
+	 * operands are selected and its word loaded all the same (u_spec,
+	 * which does not wait for the ALU's result), and only going on in
+	 * EXEC (u_skip) waits for the condition; if the goto is taken, PREEXEC
+	 * selects the operands of the step it goes to, as before.
+	 */
+	wire		u_cond = s_zcond | s_nzcond | s_ncond | s_nncond;
+	wire		u_seqok = !s_wreg && !s_wmem && !s_wipr && !s_rmem &&
+			    !s_eoi && !(s_goto && !u_cond) && s_dest != 4'd14 &&
+			    !u_multi && !u_dep;
+	wire		u_spec = state == `EXEC && alu_ack && u_seqok;
+	wire		u_skip = u_spec && !(s_goto && wr_cond_ok);
+	/*
+	 * An instruction's first step without its PREEXEC either. When the
+	 * last operand is done (ARGEND, or ASETUP doing a literal or register
+	 * operand at once), the first step's word is out of the RAM already
+	 * (S_DECODE read it): its operands are selected in that clock and it
+	 * executes in the next (u_first) - unless it reads what the operand
+	 * puts away in that same clock (o_argm, o_argdm, o_argpm: its argument
+	 * slots and pointers, as ARGEND stores them), an IPR (RXDB is read
+	 * once, in PREEXEC), or in ASETUP, which changes cur_reg_num_save,
+	 * the register that selects.
+	 */
+	reg [3:0]	o_argm;
+	reg [1:0]	o_argdm, o_argpm;
+	always @* begin
+		o_argm = 4'b0;
+		o_argdm = 2'b0;
+		o_argpm = 2'b0;
+		if ((arg_aR | arg_aA) && !(a_fpu && arg_aR)) begin
+			if (a_rargno[2])
+				o_argdm[a_rargno[0]] = 1'b1;
+			else
+				o_argm[a_rargno[1:0]] = 1'b1;
+			if (a_argsz == `O_QUAD && !(a_octa && arg_aA))
+				o_argm[a_rargno[1:0] + 2'd1] = 1'b1;
+			if (a_octa && arg_aR) begin
+				o_argm[a_rargno[1:0] + 2'd2] = 1'b1;
+				o_argm[a_rargno[1:0] + 2'd3] = 1'b1;
+			end
+		end
+		if (arg_aW)
+			o_argpm = a_wargno ? 2'b10 : 2'b11;
+	end
+	function first_dep;
+		input [3:0]	src;
+		input		left;
+		input		insetup;	/* ASETUP: cur_reg_num_save changes */
+		input [3:0]	argm;
+		input [1:0]	argdm, argpm;
+		begin
+			casez (src)
+			4'b00??: first_dep = argm[src[1:0]];
+			4'b010?: first_dep = argdm[src[0]];
+			4'b011?: first_dep = argpm[src[0]];
+			4'b1010: first_dep = left;
+			4'b1011: first_dep = left && insetup;
+			4'b1101: first_dep = left && |argpm;
+			default: first_dep = 1'b0;
+			endcase
+		end
+	endfunction
+	wire		u_first = !i_emul && a_last &&
+			    (state == `ARGEND || a_quick) &&
+			    !first_dep(s_left, 1'b1, state == `ASETUP, o_argm,
+				o_argdm, o_argpm) &&
+			    !first_dep(s_right, 1'b0, state == `ASETUP, o_argm,
+				o_argdm, o_argpm);
+	assign s_eload = state == `PREEXEC || u_spec || u_first;
 
 	wire [3:0]	vecoff;
 	wire		intrq;
@@ -1020,7 +1495,7 @@ initial debug = 0;
 	 * PSL<IV> set.
 	 */
 	wire		trapreq;
-	assign trapreq = !doing_intr && (arith_code != 4'd0 ||
+	assign trapreq = !doing_intr && !cm_inst && (arith_code != 4'd0 ||
 	    (i_intov && v_final && psw[`PSL_IV]));
 
 	always @* begin
@@ -1046,10 +1521,29 @@ initial debug = 0;
 			s_stepoff = 12'd10;
 			s_enable = psl_tp;
 		end
+		`CM_NEXT: begin
+			/* a compatibility mode instruction's routine, when the
+			   operands are done */
+			s_stepoff = `CM_TABLE + { 6'd0, cmd_cls };
+			s_enable = 1;
+		end
+		`PREEXEC: begin
+			/* the step after this one (see u_skip) */
+			s_stepoff = scounter + 12'd1;
+			s_enable = 1;
+		end
+		`ASETUP, `ARGEND: begin
+			/* the first step's operands now (u_first): the step
+			   after it */
+			s_stepoff = scounter + 12'd1;
+			s_enable = u_first;
+		end
 		`EXEC: begin
-			/* goto, computed goto (destination jmp), or the next step */
+			/* goto, computed goto (destination jmp), or the next step;
+			   back to back (u_skip), the one after it */
 			s_stepoff = s_dest == 4'd14 ? alu_res[11:0] :
-			    (wr_cond_ok && s_goto) ? s_addr[11:0] : scounter;
+			    (wr_cond_ok && s_goto) ? s_addr[11:0] :
+			    scounter + { 11'd0, u_seqok };
 			s_enable = alu_ack;
 		end
 		default: begin
@@ -1068,8 +1562,6 @@ initial debug = 0;
 	wire		intrq18, intrq14;
 	wire		tx_intreq, rx_intreq;
 
-	assign tx_intreq = tx_intreq_ct | tx_xint;
-	assign rx_intreq = rx_intreq_ct | lc_intreq;
 	assign intrq14 = tx_intreq | rx_intreq;
 
 	/*
@@ -1084,19 +1576,31 @@ initial debug = 0;
 	/*
 	 * The machine check frame (DEC STD 032 table B-26; the Fault
 	 * Isolation Manual EK-8600S-MM-004, appendix K, defines each field),
-	 * read by the microcode one longword at a time through IPR_MCFRAME.
-	 * Index 0 is EHM.STS, the longword after the byte count. The fields
-	 * this processor has nothing for (parity and correction status, the
-	 * F-box, the console control store) are 0.
+	 * read by the microcode one longword at a time through IPR_MCFRAME,
+	 * and by software through ESPA and ESPD: the microcode builds it in
+	 * the E-box scratch pad, byte count at 17, EHM.STS (index 0) at 18,
+	 * to CSES at 2D. The fields this processor has nothing for (parity
+	 * and correction status) are 0; MDECC is the register as it reads;
+	 * FBXERR, which the microcode reads from F-box registers, is all ones
+	 * without an F-box (ACCS 0), and CSES, which only the console writes,
+	 * when it corrects a control store, is all ones too, as EDKAX test 2
+	 * expects them on an 8600.
 	 */
 	/* an I/O adapter's error: CP I/O buffer error or bad read data */
 	wire		mc_iobuf = IO_MSTAT2_I[2] | IO_MSTAT2_I[14];
 	reg [31:0]	mc_frame;
+	wire		esp_frame = espa >= 8'h18 && espa <= 8'h2D;
+	wire [4:0]	frame_idx = (ipr_regaddr == `IPR_ESPD) ?
+			    espa[4:0] - 5'h18 : mc_idx;
+	assign esp_dat = espa == 8'h17 ? 32'h00000058 :
+			    esp_frame ? mc_frame : 32'd0;
 	always @*
-		case (mc_idx)
+		case (frame_idx)
 		5'd0:	mc_frame = mc_ehmsts;
-		/* EVMQSAV, IVASAV: the virtual address of the operand */
-		5'd1, 5'd8:	mc_frame = mc_ifetch ? 32'd0 : mc_va;
+		/* EVMQSAV: the E-box's last reference */
+		5'd1:	mc_frame = mc_vmq;
+		/* IVASAV: the virtual address of the operand */
+		5'd8:	mc_frame = mc_ifetch ? 32'd0 : mc_va;
 		/* EBCS: frame revision 1, PME, M-box fatal error, M-box
 		   interrupt pending, memory write, I/O read */
 		5'd2:	mc_frame = { 8'h00, 3'b001, ipr_pme, 4'h0, 2'b11, 11'h000,
@@ -1114,9 +1618,11 @@ initial debug = 0;
 		5'd13:	mc_frame = { mc_ifetch ? 2'b11 : 2'b10,
 			    mc_we ? 4'hD : 4'hE, 26'd0 };
 		5'd14:	mc_frame = IO_MSTAT2_I;
+		5'd15:	mc_frame = mdecc_rd;
 		5'd16:	mc_frame = { 19'b0, merg[9:6], ipr_mapen, 2'b0, merg[5:0] };
 		5'd17:	mc_frame = 32'd3;	/* CSHCTL: both caches on */
 		5'd18:	mc_frame = IO_MEAR_I;
+		5'd20, 5'd21:	mc_frame = 32'hFFFFFFFF;	/* FBXERR, CSES */
 		default: mc_frame = 32'd0;
 		endcase
 
@@ -1160,6 +1666,7 @@ initial debug = 0;
 	 * The interval clock.
 	 */
 	wire	wrnicr, wriccs, wrtodr;
+	wire	con_rebooting;		/* the console reboots (CRBT) */
 	assign wrnicr = (ipr_write || state == `WRITEIPR) &&
 	    (ipr_regaddr == `IPR_NICR);
 	assign wriccs = (ipr_write || state == `WRITEIPR) &&
@@ -1177,6 +1684,9 @@ initial debug = 0;
 		.wrnicr(wrnicr),
 		.wriccs(wriccs),
 		.wrtodr(wrtodr),
+		.todr_ld(TODR_LD_I),
+		.todr_in(TODR_I),
+		.todr_hold(con_rebooting),
 		.iprdb(ipr_regwdata),
 
 		.err_o(iccs_err),
@@ -1187,182 +1697,43 @@ initial debug = 0;
 	);
 
 	/*
-	 * Write to console
+	 * The console registers RXCS, RXDB, TXCS and TXDB, the VAX 8600's
+	 * (cons86.v): the console terminal's serial line (tto_tx, tti_rx), and
+	 * the logical console. While halted the console monitor uses them as
+	 * the terminal's line alone. RXDB is read when MFPR's microcode step
+	 * takes the register (left operand ipr_val), or by the monitor.
 	 */
-	wire wrtxcs, wrtxdb;
-	reg tx_intack;
-	assign wrtxdb = (ipr_write || state == `WRITEIPR) &&
-	    (ipr_regaddr == `IPR_TXDB);	// WO
-	assign wrtxcs = (ipr_write || state == `WRITEIPR) &&
-	    (ipr_regaddr == `IPR_TXCS); // RW
+	reg tx_intack, rx_intack;
+	wire con_rxdb_rd = halted ?
+	    ipr_greg_read && CON_ADR_I[6:0] == `IPR_RXDB :
+	    state == `PREEXEC && s_left == 4'b1010 && ipr_regaddr == `IPR_RXDB;
 
-	/*
-	 * The VAX 8600's console subchannels, as SIMH's vax860_stddev.c has
-	 * them. TXCS<19:16> enables the lines (written when TXCS<15>, the
-	 * write mask, is set): 0 the console terminal, 1 remote services,
-	 * 2 the environmental monitor, 3 the logical console. TXCS<11:8>
-	 * says which line TXDB goes to: the enabled one first in the order
-	 * 3, 2, 1, 0 (F: none). Only the console terminal is a real line
-	 * (constx); the others take a character at once. The logical
-	 * console answers its functions through RXDB with RXDB<11:8> = 3:
-	 * 12 microcode version, 13 memory array configuration, 30 snapshot
-	 * status, 70 cancel; 02 (reboot) goes out of the UART too, as
-	 * 4.3BSD's TXDB_BOOT does, for the board's reboot. VMS's SYSBOOT
-	 * asks for the microcode version this way and waits for line 3.
-	 */
-	wire       wrtxdb_ct = wrtxdb && (tx_id == 4'd0 ||
-	    (tx_id == 4'd3 && ipr_regwdata[7:0] == 8'h02));
-	wire       wrtxdb_lc = wrtxdb && tx_id == 4'd3;
-
-	always @(posedge clk)
-		if (rst)
-			tx_en <= 4'b0001;
-		else if (wrtxcs && !con_side && ipr_regwdata[15])
-			tx_en <= ipr_regwdata[19:16];
-
-	/*
-	 * Transmit interrupts besides constx's (the terminal ready again), as
-	 * SIMH's txcs_wr/tto_update_int/tto_svc: a TXCS write with IE set and
-	 * DONE set after it (with the write mask: DONE of the newly selected
-	 * line), and a character taken by a line other than the terminal
-	 * (done at once). VMS's console driver waits for these when it
-	 * changes the enables.
-	 */
-	wire [3:0] tx_nid = tx_sel(ipr_regwdata[15] ? ipr_regwdata[19:16] :
-	    tx_en);
-	wire       tx_ndone = (tx_nid == 4'd0) ? txcs_rdy : 1'b1;
-	initial begin
-		tx_xint  = 1'b0;
-		tx_xpend = 1'b0;
-		tx_ack_l = 1'b0;
-	end
-	always @(posedge clk) begin
-		tx_ack_l <= tx_intack;
-		if (rst) begin
-			tx_xint  <= 1'b0;
-			tx_xpend <= 1'b0;
-		end else if (wrtxcs && !con_side) begin
-			tx_xint <= ipr_regwdata[6] && tx_ndone;
-		end else if (wrtxdb && !con_side) begin
-			tx_xint  <= 1'b0;
-			tx_xpend <= tx_id != 4'd0;
-		end else if (tx_xpend) begin
-			tx_xpend <= 1'b0;
-			if (txcs_ie)
-				tx_xint <= 1'b1;
-		end else if (tx_intack && !tx_ack_l)
-			tx_xint <= 1'b0;
-	end
-
-	initial begin
-		lc_n = 3'd0;
-		lc_done = 1'b0;
-		lc_wtx = 1'b0;
-		lc_intreq = 1'b0;
-		lc_last = 1'b0;
-	end
-
-	always @(posedge clk) begin
-		lc_wtx <= wrtxdb_lc;
-		if (rst) begin
-			lc_n    <= 3'd0;
-			lc_done <= 1'b0;
-		end else if (wrtxdb_lc && !lc_wtx) begin
-			if (ipr_regwdata[7:0] == 8'h70) begin	// cancel all
-				lc_n    <= 3'd0;
-				lc_done <= 1'b0;
-			end else if (lc_n == 3'd0 && !lc_done)
-				case (ipr_regwdata[7:0])
-				8'h12: begin			// microcode version
-					lc_buf[2] <= 8'h12;
-					lc_buf[1] <= 8'h01;
-					lc_buf[0] <= 8'h00;
-					lc_n      <= 3'd3;
-				end
-				8'h13: begin			// array configuration:
-					lc_buf[3] <= 8'h13;	// 32 MB as two 16 MB
-					lc_buf[2] <= 8'h02;	// boards (as SIMH)
-					lc_buf[1] <= 8'h05;
-					lc_buf[0] <= 8'h00;
-					lc_n      <= 3'd4;
-				end
-				8'h30: begin			// snapshot status
-					lc_buf[1] <= 8'h30;
-					lc_buf[0] <= 8'h00;	// both invalid
-					lc_n      <= 3'd2;
-				end
-				default: ;
-				endcase
-		end else if (lc_done) begin
-			// taken: when the MFPR from RXDB is over
-			if (!rdrxdb_any && lc_rd)
-				lc_done <= 1'b0;
-		end else if (lc_n != 3'd0 && !rdrxdb_any) begin
-			lc_byte <= lc_buf[lc_n - 3'd1];
-			lc_n    <= lc_n - 3'd1;
-			lc_done <= 1'b1;
-		end
-	end
-
-	initial lc_rd = 1'b0;
-	always @(posedge clk)
-		if (rst || !lc_done)
-			lc_rd <= 1'b0;
-		else if (rdrxdb_any && !con_side)
-			lc_rd <= 1'b1;
-
-	always @(posedge clk) begin
-		if (rst)
-			lc_intreq <= 1'b0;
-		else if (lc_done && rxcs_ie && !lc_last)
-			lc_intreq <= 1'b1;
-		else if (rx_intack || !lc_done)
-			lc_intreq <= 1'b0;
-		lc_last <= lc_done && rxcs_ie;
-	end
-
-	constx constx(
+	cons86 #(
+		.REBOOT_CLKS(CRBT_CLKS)
+	) cons86 (
 		.clk(clk),
 		.rst(rst),
+		.con(halted),
 
-		.iprdb(ipr_regwdata[7:0]),
-		.wrtxcs(wrtxcs),
-		.wrtxdb(wrtxdb_ct),
+		.adr(ipr_regaddr),
+		.wdata(ipr_regwdata),
+		.we(ipr_write || state == `WRITEIPR),
+		.rxdb_rd(con_rxdb_rd),
 
-		.intack(tx_intack),
-		.intreq(tx_intreq_ct),
+		.rxcs(con_rxcs),
+		.rxdb(con_rxdb),
+		.txcs(con_txcs),
 
-		.rdy(txcs_rdy),
-		.ie(txcs_ie),
+		.tx_intack(tx_intack),
+		.rx_intack(rx_intack),
+		.tx_intreq(tx_intreq),
+		.rx_intreq(rx_intreq),
 
-		.tto_tx(tto_tx)
-	);
+		.boot(con_boot),
+		.reboot(con_reboot),
+		.rebooting(con_rebooting),
 
-	/*
-	 * Read from console.
-	 */
-	wire wrrxcs, rdrxdb;
-	assign wrrxcs = (ipr_write || state == `WRITEIPR) &&
-	    (ipr_regaddr == `IPR_RXCS); // RW
-	assign rdrxdb_any = !(ipr_write || state == `WRITEIPR) &&
-	    (ipr_regaddr == `IPR_RXDB); // RO
-	// a logical console byte in RXDB: the terminal's character waits
-	assign rdrxdb = rdrxdb_any && !lc_rx;
-	consrx consrx(
-		.clk(clk),
-		.rst(rst),
-
-		.wrie(ipr_regwdata[6]),	// write interrupt enable
-		.wrrxcs(wrrxcs),
-		.rdrxdb(rdrxdb),
-
-		.intack(rx_intack),
-		.intreq(rx_intreq_ct),
-
-		.ie(rxcs_ie),		// read interrupt enable
-		.rdy(rxcs_rdy),		// read ready
-		.rxdb(rxdb),		// read data
-
+		.tto_tx(tto_tx),
 		.tti_rx(tti_rx)
 	);
 
@@ -1379,9 +1750,10 @@ initial debug = 0;
 	/*
 	 * A reference the MBox could not complete (instruction stream or
 	 * data, read or write): the 8600's machine check (SCB 04), taken like
-	 * a fault, with the PC, the registers and the PSL as at the start of
-	 * the instruction - the error handling microcode rolls the
-	 * instruction back (Fault Isolation Manual M-03, M-04); the frame
+	 * a fault, with the PC and the PSL as at the start of the instruction
+	 * and the registers its specifiers changed put back - the error
+	 * handling microcode rolls the instruction back (Fault Isolation
+	 * Manual M-03, M-04; the register log, see ibox_dirty); the frame
 	 * says which reference failed. One while an exception or interrupt is
 	 * being initiated, or while EHSR<05> says the VMS machine check
 	 * handler has not finished with the last one, halts the processor
@@ -1389,6 +1761,7 @@ initial debug = 0;
 	 */
 	task mchkfault;
 		begin
+			pf_flush = 1'b1;
 			if (mc_hang) begin
 				/* nothing answered the reference at all */
 				haltpos <= `HALT_MCHECK;
@@ -1408,6 +1781,7 @@ initial debug = 0;
 				mc_tog <= ~mc_tog;	/* EHSR: vector 8, VMS entered */
 				xentry <= 12'd1;
 				xrestore <= 1;
+				xmc_rlog <= 1;	/* only the I-box's changes back */
 				state <= `XFAULT;
 			end
 			ivalid <= 0;	/* an instruction fetch got no data */
@@ -1416,6 +1790,7 @@ initial debug = 0;
 
 	task mmfault;
 		begin
+			pf_flush = 1'b1;
 			cpu_stb <= 0;
 			cpu_write <= 0;
 			cpu_pmem <= 0;
@@ -1441,7 +1816,134 @@ initial debug = 0;
 		end
 	endtask
 
+	/*
+	 * Compatibility mode: a word reference to an odd address is the odd
+	 * address abort (ARM 9, type code 6). It is taken before the
+	 * reference is made, as a fault: the registers, PC and PSL as at the
+	 * start of the instruction.
+	 */
+	task cmodd;
+		begin
+			cpu_stb <= 0;
+			cpu_write <= 0;
+			cpu_pmem <= 0;
+			cpu_wint <= 0;
+			cpu_probe <= 0;
+			cpu_xpush <= 0;
+			cm_code <= 3'd6;
+			xentry <= `XE_CMODE;
+			xrestore <= 1;
+			state <= `XFAULT;
+		end
+	endtask
+	wire		cm_odd = cm_inst && cpu_size == `O_WORD && cpu_addr[0];
+
+	/*
+	 * The byte at PC taken from the instruction buffer (S_FETCH, ASETUP,
+	 * ARG_GETBWL): if it was the last byte of the buffer's longword and
+	 * the prefetched longword is the next one, that becomes the buffer
+	 * in the same clock, as it does when a displacement runs into it -
+	 * the next byte is there without an S_FILLUP and a second try.
+	 */
+	wire		ib_next = curpc[1:0] == 2'b11 && pf_valid &&
+			    pf_tag == itag + 30'd1;
+	task ibstep;
+		begin
+			curpc <= pc_plus_1;
+			if (ib_next) begin
+				inslword <= pf_word;
+				itag <= pf_tag;
+				pf_take = 1'b1;
+			end
+		end
+	endtask
+
+	/*
+	 * ENDINST writes a register operand back in its own clock (ewb_we):
+	 * the first (writeback) or, that one done, the second (writeback2),
+	 * as S_WREG would have, byte and word into the register's low bits
+	 * (cur_reg_val, as before), 16 bits in compatibility mode. If nothing
+	 * is left to do (no second write back, no trap, no interrupt), the
+	 * instruction ends in that clock as well.
+	 */
+	wire		ewb_ok = state == `ENDINST && !(resopflt | mcheck) &&
+			    !anyfault;
+	wire		ewb_0 = ewb_ok && writeback && argp_isreg[0];
+	wire		ewb_1 = ewb_ok && !writeback && writeback2 &&
+			    argp_isreg[1];
+	assign		ewb_we = ewb_0 || ewb_1;
+	assign		ewb_num = ewb_0 ? argp_regnum[0] : argp_regnum[1];
+	wire [1:0]	ewb_size = ewb_0 ? argp_size[0] : argp_size[1];
+	wire [31:0]	ewb_src = ewb_0 ? argd[0] : argd[1];
+	reg [31:0]	ewb_m;
+	always @*
+		case (ewb_size)
+		`O_BYTE: ewb_m = { cur_reg_val[31:8], ewb_src[7:0] };
+		`O_WORD: ewb_m = { cur_reg_val[31:16], ewb_src[15:0] };
+		default: ewb_m = ewb_src;
+		endcase
+	assign		ewb_val = cm_inst ? { 16'b0, ewb_m[15:0] } : ewb_m;
+	/* after the first: the second, or a trap or an interrupt to take */
+	wire		ewb_more0 = writeback2 || argp_size[0] == `O_QUAD ||
+			    trapreq || intrq;
+	wire		ewb_more1 = trapreq || intrq;
+
+	/* the operands of the step in ucstep_data (PREEXEC, or EXEC back to
+	   back) */
+	reg [31:0]	op_left, op_right;
+	always @* begin
+		casez (s_left)
+		4'b00??: op_left = arg[s_left[1:0]];
+		4'b010?: op_left = argd[s_left[0]];
+		4'b011?: op_left = argp_isreg[s_left[0]] ?
+		    { 2'b11, 26'b0, argp_regnum[s_left[0]] } :
+			argp[s_left[0]];
+		4'b1000: op_left = psl;
+		4'b1001: op_left = { 16'b0, s_const };
+		4'b1010: op_left = ipr_val;
+		/* compatibility mode: the register's low word */
+		4'b1011: op_left = cm_inst ?
+		    { 16'b0, cur_reg_val[15:0] } : cur_reg_val;
+		4'b1100: op_left = rmem_dat;
+		4'b1101: op_left =
+		    { 11'b0, intlvl, tx_intreq, rx_intreq,
+		      intrq, |cur_mod, 6'b0, argp_isreg[1], argp_isreg[0],
+		      Ntmp, Ztmp, Vtmp, Ctmp };
+		/* <20:16>: the highest interrupt level requested,
+		   <15:14>: console transmit and receive requests,
+		   <13>: interrupt pending, <12>: not in kernel mode,
+		   <5:4>: argp1, argp0 are registers (an address can
+		   have bits 31:30 set too) */
+		4'b1110: op_left = alu_upper_res;
+		4'b1111: op_left = oldpc;
+		default: op_left = 0;
+		endcase
+
+		casez (s_right)
+		4'b00??: op_right = arg[s_right[1:0]];
+		4'b010?: op_right = argd[s_right[0]];
+		4'b011?: op_right = argp_isreg[s_right[0]] ?
+		    { 2'b11, 26'b0, argp_regnum[s_right[0]] } :
+			argp[s_right[0]];
+		4'b1000: op_right = psl;
+		4'b1001: op_right = { 16'b0, s_const };
+		/* compatibility mode (cmdecode.v): cmr, cmr1 the
+		   register field's register and R OR 1, cmbr what a
+		   branch or SOB adds to PC, cmir the instruction */
+		4'b1010: op_right = { 28'b0, cm_r };
+		4'b1011: op_right = { 28'b0, cm_r1 };
+		4'b1100: op_right = cmd_brdisp;
+		4'b1101: op_right = { 16'b0, cm_ir };
+		default: op_right = 0;
+		endcase
+	end
+
+	/* verilator lint_off BLKSEQ */
 	always @(posedge clk) begin
+		pf_flush = 1'b0;
+		pf_take = 1'b0;
+		pf_newtag = 1'b0;
+		pf_ipr = 1'b0;
 		if (rst) begin
 			/*
 			 * Processor initialization, as the SRM defines it: PSL
@@ -1480,6 +1982,8 @@ initial debug = 0;
 			fpd_active <= 0;
 			delay_halt <= 0;
 			psl_tp <= 0;
+			psl_cm <= 0;
+			cm_inst <= 0;
 			psl_fpd <= 0;
 			psl_is <= 1;
 			cur_mod <= 2'd0;
@@ -1489,7 +1993,9 @@ initial debug = 0;
 		end else
 		case (state)
 		`S_HALT: begin
+			pf_flush = 1'b1;
 			manhalt <= 1;
+			cm_inst <= 0;
 			if (cont) begin
 				state <= `S_FETCH;
 				ivalid <= 0;
@@ -1547,7 +2053,7 @@ initial debug = 0;
 				 */
 				if (isvalid) begin
 					cur_inst <= cur_byte;
-					curpc <= pc_plus_1;
+					ibstep;
 					state <= `S_DECODE;
 				end else begin
 					state <= `S_FILLUP;
@@ -1572,13 +2078,28 @@ initial debug = 0;
 				doing_intr <= 1;
 				scounter <= 12'd10;
 				state <= `PREEXEC;
+			end else if (psl_cm) begin
+				/*
+				 * A compatibility mode instruction: its word at
+				 * PC, read as data (an odd PC is the odd address
+				 * abort, S_READMEM). TP <- T as in VAX mode.
+				 */
+				cm_inst <= 1;
+				oldpc <= curpc;
+				oldpsl <= psl;
+				psl_tp <= psw[`PSL_T];
+				cpu_addr <= curpc;
+				cpu_size <= `O_WORD;
+				cm_step <= `CMS_IR;
+				rmemstate <= `RMEM_CM;
+				state <= `S_READMEM;
 			end else if (isvalid) begin
 if (debug) $fdisplay(32'h80000002, "FETCH: pc %x curbyte %x inslword %x pc+1 %x\r", curpc, cur_byte, inslword, pc_plus_1);
 				/* put insbyte in decode reg */
 				cur_inst <= cur_byte;
 				oldpc <= curpc;
 				oldpsl <= psl;
-				curpc <= pc_plus_1;
+				ibstep;
 				/* FD: a two-byte opcode, its second byte next */
 				if (cur_byte == 8'hFD)
 					ext_op <= 1;
@@ -1660,7 +2181,7 @@ if (debug) $fdisplay(32'h80000002, "ASETUPx: isvalid %x curpc %x inslword %x\r",
 			state <= `ARG_GETBWL;
 			if (a_emul | isvalid) begin
 				if (a_emul == 0)
-					curpc <= pc_plus_1;
+					ibstep;
 				curarg <= cur_mux;
 				if (a_emul == 0 && resad_spec) begin
 					/* reserved addressing mode fault: PC
@@ -1668,6 +2189,50 @@ if (debug) $fdisplay(32'h80000002, "ASETUPx: isvalid %x curpc %x inslword %x\r",
 					state <= `XFAULT;
 					xentry <= 12'd8;
 					xrestore <= 1;
+				end else if (a_quick) begin
+					/* a literal or register operand, all of
+					   it now (see a_quick) */
+					if (arg_aR) begin
+						if (a_rargno[2])
+							argd[a_rargno[0]] <= q_val;
+						else
+							arg[a_rargno[1:0]] <= q_val;
+					end
+					if (arg_aW) begin
+						if (a_wargno == 0) begin
+							argp[0] <= OA;
+							argp_isreg[0]  <= 1'b1;
+							argp_regnum[0] <= cur_mux[3:0];
+							argp_size[0] <= a_argsz;
+							argp_ebox[0] <= a_emul;
+							argp[1] <= OAu;
+							argp_isreg[1] <= 1'b1;
+							argp_regnum[1] <= cur_mux[3:0] + 4'd1;
+							argp_size[1] <= a_argsz;
+							argp_ebox[1] <= a_emul;
+						end
+						if (a_wargno == 1) begin
+							argp[1] <= OA;
+							argp_isreg[1] <= 1'b1;
+							argp_regnum[1] <= cur_mux[3:0];
+							argp_size[1] <= a_argsz;
+							argp_ebox[1] <= a_emul;
+						end
+					end
+					if (a_last == 0)
+						state <= `ASETUP;
+					else if (i_emul) begin
+						state <= `MCODE;
+						mcodectr <= 13;
+						cur_reg_num_save <= `REG_SP;
+					end else if (u_first) begin
+						/* the first step's operands */
+						alu_left <= op_left;
+						alu_right <= op_right;
+						scounter <= scounter + 1;
+						state <= `EXEC;
+					end else
+						state <= `PREEXEC;
 				end else if (cur_mux[7:6] == 0) // literal
 					state <= `ARG_READ;
 				else if (cur_mux[7:4] == 4'b0100) begin
@@ -1700,12 +2265,62 @@ if (debug)$fdisplay(32'h80000002, "ARG_GETBWL: pc %x arg_rdbmsk %x bcnt %x argsh
 				arg_radd <= { 1'b0, pos_arg_size };
 			if (arg_aincd)
 				arg_radd <= 6'd4;
-			if (arg_sh[0]) begin
+			if (g_imm) begin
+				/* an immediate operand: the bytes at PC */
+				OP <= disp_win[31:0];
+				curpc <= curpc + { 29'd0, g_n };
+				if (g_next || w_pf) begin
+					inslword <= pf_word;
+					itag <= pf_tag;
+					pf_take = 1'b1;
+				end
+				state <= `ARGEND;
+			end else if (g_ea) begin
+				/* the address at once (see g_ea) */
+				if (g_done) begin
+					OP <= g_addr;
+					OA <= g_addr;
+					state <= `ARGEND;
+				end else begin
+					indir_OA <= g_addr;
+					state <= `ARG_READ;
+				end
+				if (g_disp) begin
+					getbwl_OA <= disp_val;
+					curpc <= curpc + { 29'd0, disp_n };
+					if (disp_next || w_pf) begin
+						inslword <= pf_word;
+						itag <= pf_tag;
+						pf_take = 1'b1;
+					end
+				end
+				if (g_abs) begin
+					curpc <= curpc + 32'd4;
+					if (g_next || w_pf) begin
+						inslword <= pf_word;
+						itag <= pf_tag;
+						pf_take = 1'b1;
+					end
+				end
+			end else if (disp_ok) begin
+				/* the whole displacement at once */
+				getbwl_OA <= disp_val;
+				curpc <= curpc + { 29'd0, disp_n };
+				if (disp_next || w_pf) begin
+					/* it ran into the prefetched longword
+					   (or is in it): that is the
+					   instruction buffer now */
+					inslword <= pf_word;
+					itag <= pf_tag;
+					pf_take = 1'b1;
+				end
+				state <= `ARG_ADDTO;
+			end else if (arg_sh[0]) begin
 				if (arg_rdbmsk[0]) begin
 if (debug)$fdisplay(32'h80000002, "ARG_GETBWL2: isvalid %x getbwl_OA %x cur_byte %x\r", isvalid, getbwl_OA, cur_byte);
 					if (isvalid) begin
 						getbwl_OA <= { cur_byte, getbwl_OA[31:8] };
-						curpc <= pc_plus_1;
+						ibstep;
 					end else begin
 						state <= `S_FILLUP;
 						fupstate <= `FUP_ARG_GETBWL;
@@ -1733,6 +2348,7 @@ if (debug)$fdisplay(32'h80000002, "ARG_ADDTO: getbwl_OA %x cur_reg_val %x cur_re
 				greg_wbdata <= cur_reg_val +
 				    { {26{arg_radd[5]}}, arg_radd };
 				greg_wregnum <= cur_reg_num_save;
+				wreg_emul <= a_emul;
 				state <= `S_WREG;
 			end else
 				state <= `ARG_INDIR;
@@ -1779,17 +2395,21 @@ if (debug)$fdisplay(32'h80000002, "ARG_READ2: arg_read_add %x indir_OA %x lit %d
 					state <= `ARG_READ;
 				end
 			end else if (arg_aR) begin
-				/* memory: the longwords one after the other */
+				/*
+				 * memory: the longwords one after the other. A
+				 * modify operand is read with write intent - only
+				 * the reads: this state comes back to take each
+				 * longword read, and write intent left standing
+				 * then went with the next reference, an instruction
+				 * fetch on a read-only page of a program's text
+				 * among them (a spurious access-control violation).
+				 */
 				cpu_size <= a_argsz;
 				rmemstate <= `RMEM_ARG_READ;
+				rd_ebox <= a_emul;
 				if (!arg_rd) begin
-					/* modify operand: the read with write intent. Only
-					   here, where the read is done: with the data read
-					   already (the branch below) nothing clears it, and
-					   the next instruction fetch carried write intent -
-					   an access violation on a read-only code page */
-					cpu_wint <= arg_aW;
 					cpu_addr <= arg_read_add;
+					cpu_wint <= arg_aW;
 					arg_rd <= 1;
 					state <= `S_READMEM;
 				end else begin
@@ -1802,6 +2422,7 @@ if (debug)$fdisplay(32'h80000002, "ARG_READ2: arg_read_add %x indir_OA %x lit %d
 					if (arg_wd != arg_last_wd) begin
 						arg_wd <= arg_wd + 2'd1;
 						cpu_addr <= arg_read_add + 32'd4;
+						cpu_wint <= arg_aW;
 						if (arg_wd == 2'd0)
 							OAu <= arg_read_add + 32'd4;
 						state <= `S_READMEM;
@@ -1850,16 +2471,19 @@ if (debug) $fdisplay(32'h80000002, "ARGEND: a_rargno %d a_wargno %d arg_aR %d ar
 					argp_isreg[0]  <= OA_isreg;
 					argp_regnum[0] <= OA_regnum;
 					argp_size[0] <= a_argsz;
+					argp_ebox[0] <= a_emul;
 					argp[1] <= OAu;
 					argp_isreg[1] <= OA_isreg;
 					argp_regnum[1] <= OA_regnum + 1;
 					argp_size[1] <= a_argsz;
+					argp_ebox[1] <= a_emul;
 				end
 				if (a_wargno == 1) begin
 					argp[1] <= OA;
 					argp_isreg[1] <= OA_isreg;
 					argp_regnum[1] <= OA_regnum;
 					argp_size[1] <= a_argsz;
+					argp_ebox[1] <= a_emul;
 				end
 			end
 			if (a_last == 0)
@@ -1868,6 +2492,12 @@ if (debug) $fdisplay(32'h80000002, "ARGEND: a_rargno %d a_wargno %d arg_aR %d ar
 				state <= `MCODE;
 				mcodectr <= 13;
 				cur_reg_num_save <= `REG_SP;
+			end else if (u_first) begin
+				/* the first step's operands (see u_first) */
+				alu_left <= op_left;
+				alu_right <= op_right;
+				scounter <= scounter + 1;
+				state <= `EXEC;
 			end else /* if (|scounter) */ begin
 				state <= `PREEXEC;
 //if (cur_inst == 8'hf0) $fdisplay(32'h80000002, "INSV pos %x size %x base %x src %x pc %x\r", arg[0], arg[1], arg[2], arg[3], oldpc);
@@ -1891,44 +2521,8 @@ if (debug) $fdisplay(32'h80000002, "ARGEND: a_rargno %d a_wargno %d arg_aR %d ar
 
 		`PREEXEC: begin
 if (debug) $fdisplay(32'h80000002, "PREEXEC: op %d sleft %d sright %d scounter %d\r", s_op, s_left, s_right, scounter);
-//if (cur_inst == 8'hf0) $fdisplay(32'h80000002, "PRESTEP:  sc %d left %d right %d \r", scounter, s_left, s_right);
-			casez (s_left)
-			4'b00??: alu_left <= arg[s_left[1:0]];
-			4'b010?: alu_left <= argd[s_left[0]];
-			4'b011?: alu_left <= argp_isreg[s_left[0]] ?
-			    { 2'b11, 26'b0, argp_regnum[s_left[0]] } :
-				argp[s_left[0]];
-			4'b1000: alu_left <= psl;
-			4'b1001: alu_left <= { 16'b0, s_const };
-			4'b1010: alu_left <= ipr_val;
-			4'b1011: alu_left <= cur_reg_val;
-			4'b1100: alu_left <= rmem_dat;
-			4'b1101: alu_left <=
-			    { 11'b0, intlvl, tx_intreq, rx_intreq,
-			      intrq, |cur_mod, 6'b0, argp_isreg[1], argp_isreg[0],
-			      Ntmp, Ztmp, Vtmp, Ctmp };
-			/* <20:16>: the highest interrupt level requested,
-			   <15:14>: console transmit and receive requests,
-			   <13>: interrupt pending, <12>: not in kernel mode,
-			   <5:4>: argp1, argp0 are registers (an address can
-			   have bits 31:30 set too) */
-			4'b1110: alu_left <= alu_upper_res;
-			4'b1111: alu_left <= oldpc;
-			default: alu_left <= 0;
-			endcase
-
-			casez (s_right)
-			4'b00??: alu_right <= arg[s_right[1:0]];
-			4'b010?: alu_right <= argd[s_right[0]];
-			4'b011?: alu_right <= argp_isreg[s_right[0]] ?
-			    { 2'b11, 26'b0, argp_regnum[s_right[0]] } :
-				argp[s_right[0]];
-			4'b1000: alu_right <= psl;
-			4'b1001: alu_right <= { 16'b0, s_const };
-//			4'b1010: alu_right <= { 27'b0, intlvl };
-			default: alu_right <= 0;
-			endcase
-
+			alu_left <= op_left;
+			alu_right <= op_right;
 			scounter <= scounter + 1;
 			state <= `EXEC;
 		end
@@ -1941,10 +2535,10 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 
 			case (s_dest)
 			0: ;
-			1: { psl_tp, psl_fpd, psl_is, cur_mod, prv_mod, psl_ipl,
-			     tx_intack, rx_intack, psw } <=
-			    { alu_res[30], alu_res[27], alu_res[26], alu_res[25:24],
-			      alu_res[23:22], alu_res[20:16],
+			1: { psl_cm, psl_tp, psl_fpd, psl_is, cur_mod, prv_mod,
+			     psl_ipl, tx_intack, rx_intack, psw } <=
+			    { alu_res[31], alu_res[30], alu_res[27], alu_res[26],
+			      alu_res[25:24], alu_res[23:22], alu_res[20:16],
 			      alu_res[15:14], alu_res[7:0] };
 			2: argd[0] <= alu_res;
 			3: argd[1] <= alu_res;
@@ -1957,12 +2551,14 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 				argp_regnum[0] <= alu_res[3:0];
 				argp_size[0] <= `O_LONG;
 				argp_isreg[0] <= &alu_res[31:30];
+				argp_ebox[0] <= 1'b1;
 			end
 			9: begin
 				argp[1] <= alu_res;
 				argp_regnum[1] <= alu_res[3:0];
 				argp_size[1] <= `O_LONG;
 				argp_isreg[1] <= &alu_res[31:30];
+				argp_ebox[1] <= 1'b1;
 			end
 			10: begin
 				cur_reg_num_save <= alu_res[3:0];
@@ -1970,7 +2566,9 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 				greg_wregnum <= alu_res[3:0];
 			end
 			11: begin
-				cpu_addr <= alu_res;
+				/* compatibility mode: a 16-bit address */
+				cpu_addr <= cm_inst ? { 16'b0, alu_res[15:0] } :
+				    alu_res;
 				cpu_size <= s_size;
 			end
 			13: begin
@@ -1987,10 +2585,10 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 
 			alu_upper_res <= alu_ures; // used by EMUL
 
-			if ((wr_cond_ok && s_wback) || i_wback) begin
+			if ((wr_cond_ok && s_wback) || (i_wback && !cm_inst)) begin
 				writeback <= ~doing_intr;
 			end
-			if ((wr_cond_ok && s_wback2) || i_wback2) begin
+			if ((wr_cond_ok && s_wback2) || (i_wback2 && !cm_inst)) begin
 				writeback2 <= ~doing_intr;
 			end
 			if (s_savv)
@@ -2031,7 +2629,7 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 					cpu_pmem <= s_phys;
 					cpu_xpush <= s_xpush;
 				end else if (s_wipr) begin
-					state <= `WRITEIPR;
+					state <= `IPRWAIT;
 				end else if (s_rmem) begin
 					state <= `S_READMEM;
 					cpu_pmem <= s_phys;
@@ -2051,11 +2649,22 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 			/* computed goto: a microcode subroutine returns */
 			if (s_dest == 4'd14)
 				scounter <= alu_res[11:0];
+			/* back to back: the next step's operands (u_spec),
+			   and unless a conditional goto is taken it executes
+			   in the next clock (u_skip) */
+			if (u_spec) begin
+				alu_left <= op_left;
+				alu_right <= op_right;
+			end
+			if (u_skip) begin
+				scounter <= scounter + 1;
+				state <= `EXEC;
+			end
 			if (wr_cond_ok && s_resopflt)
 				resopflt <= 1;
 
 			/* copy third arg XXX */
-			if (i_move2 && doing_intr == 0)
+			if (i_move2 && doing_intr == 0 && !cm_inst)
 				argd[1] <= arg[2];
 //if (resopflt)$fdisplay(32'h80000002, "EXEC: resopflt\r");
 		end
@@ -2080,6 +2689,9 @@ if (debug) $fdisplay(32'h80000002, "ENDINST: pc %x argd[1] %x argpsz[1] %d arg2p
 			state <= `S_FETCH;
 			doing_intr <= 0;
 			ext_op <= 0;
+			/* a compatibility mode instruction ends (but for its
+			   write back, below) */
+			cm_inst <= 0;
 
 //if (doing_intr)
 //$fdisplay(32'h80000002, "DOING INTR: i_setnz %d", i_setnz);
@@ -2108,55 +2720,56 @@ if (debug) $fdisplay(32'h80000002, "ENDINST: pc %x argd[1] %x argpsz[1] %d arg2p
 				state <= `S_HALT;
 			end else if (writeback) begin
 				if (argp_isreg[0]) begin
-if (debug) $fdisplay(32'h80000002, "WB0: argd0 %x size %d curreg %x curval %x\r", argd[0], argp_size[0], cur_reg_num_save, cur_reg_val);
-					case (argp_size[0])
-					`O_BYTE: greg_wbdata <= 
-					    { cur_reg_val[31:8], argd[0][7:0] };
-					`O_WORD: greg_wbdata <= 
-					    { cur_reg_val[31:16],argd[0][15:0]};
-					default: greg_wbdata <= argd[0];
-					endcase
-					greg_wregnum <= argp_regnum[0];
-					cur_reg_num_save <= argp_regnum[0];
-	//				if (writeback2)
-						wregstate <= `WREG_xENDINST;
-	//				else
-	//					wregstate <= `WREG_FETCH;
+					/* the register is written in this clock
+					   (ewb_we); PC as S_WREG writes it */
+					if (argp_regnum[0] == `REG_PC) begin
+						curpc <= ewb_val;
+						if (cur_inst == 8'h02) begin
+							ivalid <= 0;
+							pf_flush = 1'b1;
+						end
+					end
 					cur_reg_num_save <= argp_regnum[1];
-					state <= `S_WREG;
+					if (ewb_more0)
+						state <= `ENDINST;
 				end else begin
 					cpu_addr <= argp[0];
 					cpu_wdata <= argd[0];
 					cpu_size <= argp_size[0];
+					wb_ebox <= argp_ebox[0];
 					state <= `S_WRITEMEM;
 					wmemstate <= `WMEM_xENDINST;
 				end
 				writeback <= 0;
 				if (argp_size[0] == `O_QUAD)
 					writeback2 <= 1; // XXX hack
+				/* (the instruction ends here if nothing is left) */
+				cm_inst <= (argp_isreg[0] && !ewb_more0) ? 1'b0 :
+				    cm_inst;
 			end else if (writeback2) begin
 				if (argp_isreg[1]) begin
-					case (argp_size[1])
-					`O_BYTE: greg_wbdata <= 
-					    { cur_reg_val[31:8], argd[1][7:0] };
-					`O_WORD: greg_wbdata <= 
-					    { cur_reg_val[31:16],argd[1][15:0]};
-					default: greg_wbdata <= argd[1];
-					endcase
-					greg_wregnum <= argp_regnum[1];
+					/* the register in this clock (ewb_we) */
+					if (argp_regnum[1] == `REG_PC) begin
+						curpc <= ewb_val;
+						if (cur_inst == 8'h02) begin
+							ivalid <= 0;
+							pf_flush = 1'b1;
+						end
+					end
 					cur_reg_num_save <= argp_regnum[1];
-	//				wregstate <= `WREG_FETCH;
-					wregstate <= `WREG_xENDINST;
-					state <= `S_WREG;
+					if (ewb_more1)
+						state <= `ENDINST;
 				end else begin
-if (debug) $fdisplay(32'h80000002, "WB1: argd1 %x size %d addr %x\r", argd[1], argp_size[1], argp[1]);
 					cpu_addr <= argp[1];
 					cpu_wdata <= argd[1];
 					cpu_size <= argp_size[1];
+					wb_ebox <= argp_ebox[1];
 					state <= `S_WRITEMEM;
 					wmemstate <= `WMEM_xENDINST;
 				end
 				writeback2 <= 0;
+				cm_inst <= (argp_isreg[1] && !ewb_more1) ? 1'b0 :
+				    cm_inst;
 			end else if (trapreq) begin
 				/*
 				 * Arithmetic trap (SCB 34): the results are stored,
@@ -2174,7 +2787,28 @@ if (debug) $fdisplay(32'h80000002, "WB1: argd1 %x size %d addr %x\r", argd[1], a
 				scounter <= { 8'b0, vecoff };
 				state <= `PREEXEC;
 			end
-			if (doing_intr == 0) begin
+			if (doing_intr == 0 && cm_inst) begin
+				/*
+				 * Compatibility mode: the condition codes from the
+				 * flags the microcode saved, as cmdecode.v says.
+				 */
+				if (cmd_ccnz) begin
+					psw[`PSL_N] <= Ntmp;
+					psw[`PSL_Z] <= Ztmp;
+				end
+				case (cmd_ccv)
+				2'd1: psw[`PSL_V] <= 0;
+				2'd2: psw[`PSL_V] <= Vtmp;
+				2'd3: psw[`PSL_V] <= Ntmp ^ Ctmp;
+				default: ;
+				endcase
+				case (cmd_ccc)
+				2'd1: psw[`PSL_C] <= 0;
+				2'd2: psw[`PSL_C] <= Ctmp;
+				2'd3: psw[`PSL_C] <= 1;
+				default: ;
+				endcase
+			end else if (doing_intr == 0) begin
 				if (i_fpdok)	/* an instruction that can resume has completed */
 					psl_fpd <= 0;
 				if (i_setcmpnz) begin
@@ -2229,43 +2863,65 @@ if (debug) $fdisplay(32'h80000002, "MCODE: ctr %d mc_rv %x\r", mcodectr, mc_rv);
 
 		`S_FILLUP: begin
 //if (debug) $fdisplay(32'h80000002, "FILLUP%d: addr %x acki %d isvalid %d dati %x\r\n", dcount, { curpc[31:2], 2'b00 }, cpu_acki, isvalid, CPU_DAT_I);
-			/* Fetch new longword */
-			cpu_addr <= { curpc[31:2], 2'b00 };
-			cpu_write <= 0;
-			cpu_wint <= 0;		/* an instruction fetch only reads */
-			cpu_probe <= 0;
-			cpu_stb <= 1;
-			cpu_size <= `O_LONG;
-			if (cpu_acki) begin
-				inslword <= CPU_DAT_I;
-				itag <= curpc[31:2];
+			if (pf_valid && pf_tag == curpc[31:2]) begin
+				/* the prefetched longword: one clock */
+				inslword <= pf_word;
+				itag <= pf_tag;
 				ivalid <= 1;
-				cpu_stb <= 0;
+				pf_take = 1'b1;
 				case (fupstate)
 				`FUP_FETCH: state <= `S_FETCH;
 				`FUP_ASETUP: state <= `ASETUP;
 				`FUP_ARG_GETBWL: state <= `ARG_GETBWL;
 				default: state <= `S_HALT;
 				endcase
+			end else if (!pf_stb) begin
+				/* (a prefetch on the bus ends first: it may be
+				   this longword) */
+				if (pf_valid)
+					pf_flush = 1'b1;	/* the stream left it */
+				/* Fetch new longword: a read, never with write intent */
+				cpu_addr <= { curpc[31:2], 2'b00 };
+				cpu_write <= 0;
+				cpu_wint <= 0;
+				cpu_stb <= 1;
+				cpu_size <= `O_LONG;
+				if (cpu_acki) begin
+					inslword <= CPU_DAT_I;
+					itag <= curpc[31:2];
+					ivalid <= 1;
+					cpu_stb <= 0;
+					pf_newtag = 1'b1;
+					case (fupstate)
+					`FUP_FETCH: state <= `S_FETCH;
+					`FUP_ASETUP: state <= `ASETUP;
+					`FUP_ARG_GETBWL: state <= `ARG_GETBWL;
+					default: state <= `S_HALT;
+					endcase
+				end
+				if (mcheck)
+					mchkfault;
+				if (CPU_MMF_I)
+					mmfault;
 			end
-			if (mcheck)
-				mchkfault;
-			if (CPU_MMF_I)
-				mmfault;
 		end
 
 		`S_WREG: begin 
 // $fdisplay(32'h80000002, "S_WREG: regnum %x wbdata %x\r\n", greg_wregnum, greg_wbdata);
 			if (greg_wregnum == `REG_PC) begin
-				curpc <= greg_wbdata;
+				curpc <= greg_wbval;	/* compatibility mode: 16 bits */
 				/*
 				 * REI and exception or interrupt dispatch (PC
 				 * written by microcode) start fetching afresh:
 				 * the instruction buffer may hold bytes of the old
 				 * instruction stream at the same address (SRM 7.2).
+				 * So does the prefetch; PC moved on past an
+				 * immediate operand ((PC)+) keeps both.
 				 */
-				if (wregstate == `WREG_PREEXEC || cur_inst == 8'h02)
+				if (wregstate == `WREG_PREEXEC || cur_inst == 8'h02) begin
 					ivalid <= 0;
+					pf_flush = 1'b1;
+				end
 			end
 			case (wregstate)
 			`WREG_WRITEMEM: state <= `S_WRITEMEM;
@@ -2273,11 +2929,18 @@ if (debug) $fdisplay(32'h80000002, "MCODE: ctr %d mc_rv %x\r", mcodectr, mc_rv);
 			`WREG_FETCH: state <= `S_FETCH;
 			`WREG_ARG_INDIR: state <= `ARG_INDIR;
 			`WREG_xENDINST: state <= `ENDINST;
+			`WREG_CM: state <= `CM_MEM;
 			default: state <= `S_HALT;
 			endcase
 		end
 
+		/* an MTPR: no prefetch may be on the bus while the MMU's
+		   registers or translation buffer change (IPR_WE_O) */
+		`IPRWAIT: if (!pf_stb) state <= `WRITEIPR;
+
 		`WRITEIPR: begin
+			pf_flush = 1'b1;
+			pf_ipr = 1'b1;
 			state <= `PREEXEC;
 			if (ipr_addr == `IPR_DU || ipr_addr == `IPR_FPU)
 				state <= `DUWAIT;
@@ -2302,10 +2965,17 @@ if (debug) $fdisplay(32'h80000002, "MCODE: ctr %d mc_rv %x\r", mcodectr, mc_rv);
 		   done */
 		`DUWAIT: if (!du_busy && !fpu_busy) state <= `PREEXEC;
 
-		`S_WRITEMEM: begin
+		/* (S_WRITEMEM and S_READMEM wait for a prefetch on the bus) */
+		`S_WRITEMEM: if (!pf_stb) begin
+			/* a write into the prefetched longword drops it */
+			if (pf_valid && (cpu_addr[31:2] == pf_tag ||
+			    cpu_addr[31:2] + 30'd1 == pf_tag))
+				pf_flush = 1'b1;
 			cpu_write <= 1;
 			cpu_stb <= 1;
 			state <= `S_WRITEMEM2;
+			if (cm_odd)
+				cmodd;
 		end
 
 		`S_WRITEMEM2: if (CPU_MMF_I && !cpu_acki) begin
@@ -2326,10 +2996,12 @@ if (debug) $fdisplay(32'h80000002, "MCODE: ctr %d mc_rv %x\r", mcodectr, mc_rv);
 				mchkfault;
 		end
 
-		`S_READMEM: begin
+		`S_READMEM: if (!pf_stb) begin
 			cpu_write <= 0;
 			cpu_stb <= 1;
 			state <= `S_READMEM2;
+			if (cm_odd)
+				cmodd;
 		end
 
 		`S_READMEM2: if (CPU_MMF_I && !cpu_acki) begin
@@ -2348,6 +3020,7 @@ if (debug) $fdisplay(32'h80000002, "S_READMEM2: addr %x dat %x pc %x size %d", c
 			`RMEM_ARG_READ: state <= `ARG_READ;
 			`RMEM_xARGEND: state <= `ARGEND;
 			`RMEM_xENDINST: state <= `ENDINST;
+			`RMEM_CM: state <= `CM_MEM;
 			default: state <= `S_HALT;
 			endcase
 			if (mcheck)
@@ -2361,9 +3034,11 @@ if (debug) $fdisplay(32'h80000002, "S_READMEM2: addr %x dat %x pc %x size %d", c
 		 * xrestore: back to the start of the instruction first.
 		 */
 		`XFAULT: begin
+			pf_flush = 1'b1;
 			scounter <= xentry;
 			state <= `PREEXEC;
 			doing_intr <= 1;
+			xmc_rlog <= 0;
 			ext_op <= 0;
 			writeback <= 0;
 			writeback2 <= 0;
@@ -2374,10 +3049,12 @@ if (debug) $fdisplay(32'h80000002, "S_READMEM2: addr %x dat %x pc %x size %d", c
 			OA_isreg <= 0;
 			IA <= 0;
 			spec_idx <= 0;
+			cm_inst <= 0;
 			if (xrestore) begin
 				curpc <= oldpc;
-				{ psl_fpd, psl_is, cur_mod, prv_mod, psl_ipl, psw } <=
-				    { oldpsl[27:22], oldpsl[20:16], oldpsl[7:0] };
+				{ psl_cm, psl_fpd, psl_is, cur_mod, prv_mod, psl_ipl,
+				  psw } <= { oldpsl[31], oldpsl[27:22], oldpsl[20:16],
+				  oldpsl[7:0] };
 			end
 			/* a fault: TP is cleared in the saved PSL */
 			psl_tp <= 0;
@@ -2390,8 +3067,257 @@ if (debug) $fdisplay(32'h80000002, "S_READMEM2: addr %x dat %x pc %x size %d", c
 			end
 		end
 
+		/*
+		 * Compatibility mode: the instruction word has been read, PC
+		 * passes it. An instruction that faults does so now, with
+		 * nothing done; else its operands, phase by phase (CM_NEXT).
+		 */
+		`CM_DECODE: begin
+			cm_ph <= 3'd0;
+			state <= `CM_NEXT;
+			if (cmd_flt) begin
+				cm_code <= cmd_fcode;
+				xentry <= `XE_CMODE;
+				xrestore <= 1;
+				state <= `XFAULT;
+			end
+		end
+
+		/*
+		 * The operand phases: 0 the register field before the operands
+		 * (XOR), 1 operand A, 2 operand B, 3 the register field after
+		 * them, 4 into the microcode.
+		 */
+		`CM_NEXT: begin
+			cm_ph <= cm_ph + 3'd1;
+			case (cm_ph)
+			3'd0: if (cmd_r == 2'd1) begin
+				cur_reg_num_save <= cm_r;
+				state <= `CM_REG;
+			end
+			3'd1: if (cmd_a != 2'd0) begin
+				cm_slot <= 0;
+				cm_spec <= cm_aspec;
+				cm_acc <= `CMA_READ;
+				cm_sb <= cmd_bsz;
+				cur_reg_num_save <= cm_map(cm_aspec[2:0]);
+				state <= `CM_SPEC;
+			end
+			3'd2: if (cmd_b != 2'd0) begin
+				cm_slot <= 1;
+				cm_spec <= cm_bspec;
+				cm_acc <= cmd_bacc;
+				cm_sb <= cmd_bsz;
+				cur_reg_num_save <= cm_map(cm_bspec[2:0]);
+				state <= `CM_SPEC;
+			end
+			3'd3: if (cmd_r == 2'd2) begin
+				cur_reg_num_save <= cm_r;
+				state <= `CM_REG;
+			end
+			default: begin
+				/* the instruction's routine (cmdecode.v, cls); its
+				   references are data (cm_ifetch) */
+				scounter <= `CM_TABLE + { 6'd0, cmd_cls };
+				cm_step <= `CMS_VAL;
+				state <= `PREEXEC;
+			end
+			endcase
+		end
+
+		/* the register field: arg3 <- R, arg4 <- R OR 1 */
+		`CM_REG: begin
+			arg[2] <= { {16{cur_reg_val[15]}}, cur_reg_val[15:0] };
+			cur_reg_num_save <= cm_r1;
+			state <= `CM_REG2;
+		end
+		`CM_REG2: begin
+			arg[3] <= { {16{cur_reg_val[15]}}, cur_reg_val[15:0] };
+			state <= `CM_NEXT;
+		end
+
+		/*
+		 * An operand specifier (ARM 9, "General registers and
+		 * addressing modes"); cur_reg_val is its register. The
+		 * register updates of (Rn)+ and -(Rn) are made at once, so
+		 * that a later specifier sees them; a fault puts them back.
+		 */
+		`CM_SPEC: begin
+			cm_isreg <= 0;
+			case (cm_spec[5:3])
+			3'd0: begin			/* Rn */
+				cm_isreg <= 1;
+				cm_val <= cm_sb ?
+				    { {24{cur_reg_val[7]}}, cur_reg_val[7:0] } :
+				    { {16{cur_reg_val[15]}}, cur_reg_val[15:0] };
+				state <= `CM_SEND;
+			end
+			3'd1: begin			/* (Rn) */
+				cm_ea <= cur_reg_val[15:0];
+				state <= `CM_OPND;
+			end
+			3'd2, 3'd3: begin		/* (Rn)+, @(Rn)+ */
+				cm_ea <= cur_reg_val[15:0];
+				greg_wregnum <= cm_srn;
+				greg_wbdata <= { 16'b0, cur_reg_val[15:0] +
+				    (cm_spec[3] ? 16'd2 : cm_inc) };
+				cm_step <= cm_spec[3] ? `CMS_PTR : `CMS_EA;
+				wregstate <= `WREG_CM;
+				state <= `S_WREG;
+			end
+			3'd4, 3'd5: begin		/* -(Rn), @-(Rn) */
+				cm_ea <= cur_reg_val[15:0] -
+				    (cm_spec[3] ? 16'd2 : cm_inc);
+				greg_wregnum <= cm_srn;
+				greg_wbdata <= { 16'b0, cur_reg_val[15:0] -
+				    (cm_spec[3] ? 16'd2 : cm_inc) };
+				cm_step <= cm_spec[3] ? `CMS_PTR : `CMS_EA;
+				wregstate <= `WREG_CM;
+				state <= `S_WREG;
+			end
+			default: begin			/* X(Rn), @X(Rn) */
+				cpu_addr <= { 16'b0, curpc[15:0] };
+				cpu_size <= `O_WORD;
+				cm_step <= `CMS_IDX;
+				rmemstate <= `RMEM_CM;
+				state <= `S_READMEM;
+			end
+			endcase
+		end
+
+		/* a reference or register update for the instruction is done */
+		`CM_MEM: case (cm_step)
+			`CMS_IR: begin			/* the instruction word */
+				cm_ir <= rmem_dat[15:0];
+				curpc <= { 16'b0, curpc[15:0] + 16'd2 };
+				state <= `CM_DECODE;
+			end
+			`CMS_EA:			/* (Rn)+, -(Rn) */
+				state <= `CM_OPND;
+			`CMS_PTR: begin			/* @(Rn)+, @-(Rn): the pointer */
+				cpu_addr <= { 16'b0, cm_ea };
+				cpu_size <= `O_WORD;
+				cm_step <= `CMS_DEF;
+				rmemstate <= `RMEM_CM;
+				state <= `S_READMEM;
+			end
+			`CMS_DEF: begin			/* the operand's address */
+				cm_ea <= rmem_dat[15:0];
+				state <= `CM_OPND;
+			end
+			`CMS_IDX: begin			/* the index word: PC past it */
+				curpc <= { 16'b0, curpc[15:0] + 16'd2 };
+				if (cm_spec[3]) begin	/* @X(Rn): the pointer */
+					cpu_addr <= { 16'b0, cm_xea };
+					cpu_size <= `O_WORD;
+					cm_step <= `CMS_DEF;
+					rmemstate <= `RMEM_CM;
+					state <= `S_READMEM;
+				end else begin
+					cm_ea <= cm_xea;
+					state <= `CM_OPND;
+				end
+			end
+			default: begin			/* CMS_VAL: the operand */
+				cm_val <= cm_sb ?
+				    { {24{rmem_dat[7]}}, rmem_dat[7:0] } :
+				    { {16{rmem_dat[15]}}, rmem_dat[15:0] };
+				state <= `CM_SEND;
+			end
+			endcase
+
+		/*
+		 * The operand's address is known: read it (a modify operand
+		 * with write intent), or leave it for the write back, or (JMP,
+		 * JSR) the address is the operand.
+		 */
+		`CM_OPND: begin
+			cm_val <= { 16'b0, cm_ea };
+			state <= `CM_SEND;
+			if (cm_acc == `CMA_READ || cm_acc == `CMA_MODIFY) begin
+				cpu_addr <= { 16'b0, cm_ea };
+				cpu_size <= cm_sb ? `O_BYTE : `O_WORD;
+				cpu_wint <= (cm_acc == `CMA_MODIFY);
+				cm_step <= `CMS_VAL;
+				rmemstate <= `RMEM_CM;
+				state <= `S_READMEM;
+			end
+		end
+
+		/*
+		 * The operand is done: A to arg1; B to arg2, its location to
+		 * argp0 (MOVB to a register writes the whole word).
+		 */
+		`CM_SEND: begin
+			if (!cm_slot)
+				arg[0] <= cm_val;
+			else begin
+				arg[1] <= cm_val;
+				argp[0] <= { 16'b0, cm_ea };
+				argp_isreg[0] <= cm_isreg;
+				argp_regnum[0] <= cm_srn;
+				argp_size[0] <= (cm_sb && !(cm_isreg && cmd_movb)) ?
+				    `O_BYTE : `O_WORD;
+			end
+			state <= `CM_NEXT;
+		end
+
 		default: begin state <= `S_HALT; haltpos <= `HALT_BUG; end
 		endcase
+
+		/* ---------------------------------------- instruction prefetch */
+		pf_start = !rst && !pf_stb && !pf_valid && !pf_fail && !pf_flush &&
+		    pf_hold == 2'd0 && ivalid && !halted && !psl_cm && !cm_inst &&
+		    !cpu_stb && state != `S_FILLUP && state != `S_READMEM &&
+		    state != `S_WRITEMEM && state != `S_HALT &&
+		    state != `IPRWAIT && state != `WRITEIPR && state != `XFAULT;
+		if (rst) begin
+			pf_stb <= 1'b0;
+			pf_valid <= 1'b0;
+			pf_err <= 1'b0;
+			pf_drop <= 1'b0;
+			pf_fail <= 1'b0;
+			pf_hold <= 2'd0;
+		end else begin
+			if (pf_ipr)
+				pf_hold <= 2'd3;	/* the MMU takes it a clock later */
+			else if (pf_hold != 2'd0)
+				pf_hold <= pf_hold - 2'd1;
+			if (pf_stb) begin
+				/* the MBox cannot complete it: end it as a
+				   machine check would (cpu_mcheck), no more */
+				if (IO_ERR_I)
+					pf_err <= 1'b1;
+				if (CPU_ACK_I || CPU_MMF_I) begin
+					pf_stb <= 1'b0;
+					pf_err <= 1'b0;
+					pf_drop <= 1'b0;
+					if (!pf_drop && !pf_flush) begin
+						if (CPU_ACK_I && !CPU_MMF_I && !pf_err &&
+						    !IO_ERR_I) begin
+							pf_word <= CPU_DAT_I;
+							pf_valid <= 1'b1;
+						end else
+							pf_fail <= 1'b1;
+					end
+				end else if (pf_flush)
+					pf_drop <= 1'b1;
+			end else if (pf_flush) begin
+				pf_valid <= 1'b0;
+				pf_fail <= 1'b0;
+			end else begin
+				if (pf_take)
+					pf_valid <= 1'b0;
+				if (pf_take || pf_newtag)
+					pf_fail <= 1'b0;
+				if (pf_start) begin
+					pf_tag <= itag + 30'd1;
+					pf_mode <= cur_mod;
+					pf_stb <= 1'b1;
+				end
+			end
+		end
 	end
+	/* verilator lint_on BLKSEQ */
 
 endmodule

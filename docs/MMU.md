@@ -15,8 +15,9 @@ Status: complete. 47 directed tests give the same results as the reference
 simulator (or, where it departs from the SRM, the SRM's); EVKAA,
 `hello.bin` and `bench.bin` still pass; the Quartus build meets timing and
 the memory management tests pass on the board. DEC's EVKAE, under the 8600
-Diagnostic Supervisor, passes 10 of its 11 tests in simulation; the other
-needs PDP-11 compatibility mode.
+Diagnostic Supervisor, passes its 11 tests in simulation and on the board
+(test 3 since PDP-11 compatibility mode, [CMODE.md](CMODE.md); on the board
+since the build of 24 November 2026).
 
 ## Sources
 
@@ -128,12 +129,23 @@ which may write:
 | 14 | URKW | KESU | K |
 | 15 | UR | KESU | - |
 
-Cost when mapping is on: a TB hit adds two clocks to each longword access.
-On the CPU test bench (plain memory, two wait states) a loop of ADDL2, MOVL
-store, MOVL load and SOBGTR goes from 28.3 to 31.3 clocks per instruction,
-about 10 %. Issuing the bus cycle in the same clock as the TB compare would
-save one of the two clocks; it is left for when Quartus has shown how much
-timing margin there is.
+Cost when mapping is on: usually nothing. The TB RAM is read in every
+clock at the index of the address on the bus, and while the aligner is idle
+that is the address the CPU has set up for its next reference (an
+instruction stream fill shows its address a clock before its strobe too), so
+when the strobe comes the TB word for its page is already out of the RAM.
+`tb_ra_q` holds the index it was read at; if it is this page's, nothing was
+written to the TB or to an MM register in that clock (`tb_stale_q`), the
+tags match, the access is allowed and, for a write, PTE<M> is set, the
+reference goes on to the physical side in that same clock with the page
+frame straight from the RAM's output (`fast`; the MMU then holds the
+physical address in S_ACC). If the word read was another page's, S_LOOK
+compares in the next clock and a hit goes on from there, again in that
+clock (`lpass`): one clock. A miss, a protection fault, PTE<M> to be set
+and the probes take the long way as before. (Every TB hit used to cost
+two clocks, S_IDLE and S_LOOK, before the reference went on from S_ACC: on
+the CPU test bench a loop of ADDL2, MOVL store, MOVL load and SOBGTR went
+from 28.3 to 31.3 clocks per instruction with mapping on.)
 
 ## Faults
 
@@ -237,7 +249,14 @@ EVKAE, because the tests and any operating system need them:
   references at PCBB: the four stack pointers, R0-R13, PC and PSL, P0BR,
   P0LR with ASTLVL in bits 26:24, P1BR, P1LR. LDPCTX leaves the CPU on the
   kernel stack with PC and PSL of the new process pushed for the REI; SVPCTX
-  pops them and moves to the interrupt stack.
+  pops them and moves to the interrupt stack. LDPCTX executed on the kernel
+  stack is UNDEFINED in the SRM, and NetBSD does exactly that when a soft
+  interrupt gives the CPU back (`softint_process` in its
+  `sys/arch/vax/vax/subr.S`): there SP is not saved in ISP, only on the
+  interrupt stack, as the reference simulator does. Saving it, as the SRM's
+  operation text reads, makes ISP point into the soft interrupt's kernel
+  stack, and the next hardware interrupt overwrites the locals of the next
+  soft interrupt (t65).
 * **REI** with all the checks of SRM 5.7 (a reserved operand fault for a PSL
   with must-be-zero bits set, a return to a more privileged mode, PRV_MOD
   more privileged than CUR_MOD, the interrupt stack outside kernel mode or
@@ -273,18 +292,32 @@ EVKAE, because the tests and any operating system need them:
 * **The internal processor registers** are the 8600's that hold a value
   (registers above 4F do not exist). MTPR accepts the architectural ones (SISR among them, bits 15:1),
   ICCS, NICR, TODR, RXCS, TXCS, TXDB, PME (bit 0), and of the 8600's own
-  ACCS (no floating point accelerator: ignored, reads as 0), PAMACC
-  (ignored), PAMLOC, CSWP (bits 3:0), MDCTL (bits 14:13, 11:8, 3:0), MERG and
-  CRBT (ignored) and EHSR (bit 5). MFPR reads the same set less the
-  write-only ones (SIRR, TBIA, TBIS, TBCHK, TXDB, CRBT) plus ICR, RXDB and
-  SID. Anything else - the 780's and 750's registers among them - is a
-  reserved operand. The console storage registers STXCS and STXDB are not
-  there yet. MTPR to SIRR with level 0 requests nothing.
+  (VAX Hardware Handbook, Volume 1, table 10-5) ACCS (no floating point
+  accelerator: ignored, reads as 0), PAMACC (writes the PAMM entry its
+  <29:20> names, `docs/IO.md`), PAMLOC, CSWP (bits
+  3:0), MDECC (the check bit inversions, bits 7:1; bits 18:17 read as
+  ones), MENA (the error reporting enables, bits 23:19, 11:8, 7:3 and 0;
+  F80FF9 after initialization, as the console leaves it), MDCTL (bits
+  14:13, 11:8, 3:0), MCCTL (bits 13:8, 1:0), MERG, CRBT (the console
+  reboots: for 2 s nothing serves the console lines and TODR stands still,
+  then the logical console says 40, `rtl/cons86.v`), DFI (accepted; there
+  is no fault insertion), EHSR (bit 5) and ESPA. The console registers
+  RXCS, RXDB, TXCS and TXDB have the 8600's format: four lines, their ID
+  codes, the transmit enable mask (`rtl/cons86.v`, README_MiSTer.md *Which
+  console is this?*). MFPR reads the same set less the write-only ones
+  (NICR, SIRR, TBIA, TBIS, TBCHK, TXDB, CRBT, DFI, ESPA) plus ICR, RXDB, SID
+  and ESPD, the E-box scratch pad word ESPA selects: the machine check
+  frame's longwords (17 to 2D), 0 for the others. Anything else - the 780's
+  and 750's registers among them - is a reserved operand, as DEC's EDKAX
+  (test 1) expects of every register the 8600 does not have and of the
+  wrong direction on those it has. The console storage registers STXCS and
+  STXDB are not there yet. MTPR to SIRR with level 0 requests nothing.
 * **Processor initialization** - the reset at power-up, with the OSD *Reset*
   and with every *Load Program* - sets what the SRM's chapter *System
   Bootstrapping and Console* lists: PSL `041F0000`, ASTLVL 4, SISR 0, MAPEN 0
   (and the TB invalidated), PME 0, ICCS\<6\> and \<0\> clear (the interval
-  clock stops, with no request pending), RXCS 0 and TXCS\<IE\> clear. No
+  clock stops, with no request pending), RXCS 0 and TXCS\<IE\> clear (the
+  console terminal stays the line enabled, TXCS\<16\>). No
   instruction, interrupt or memory reference is left in progress, and the
   console monitor starts afresh. ASTLVL, SISR, MAPEN and PME are read from
   registers that the reset clears, not from the IPR RAM, which it cannot.
@@ -352,9 +385,51 @@ Found with EVKAB, or while adding the arithmetic traps, and fixed:
   that wraps the field back into P0 space is legal. The microcode now has a
   flag for it (savpsw\<5:4\>).
 
+Found by NetBSD (README_MiSTer.md, *Booting NetBSD*), and fixed:
+
+* The read of a modify operand (ADDL2 R2,(R1)) carries write intent, as it
+  must, but `cpu.v` set the flag again when it came back to take the data,
+  and left it standing: the next reference went out with write intent too.
+  When that was an instruction fetch from a page the mode may only read - a
+  program's text, UR - the CPU took an access-control violation on its own
+  instruction stream, parameter 4, at the next instruction. NetBSD's
+  dynamic linker relocates a shared library with such ADDL2s, and `init`
+  never got past it. Write intent is now set for the reads alone, and an
+  instruction fetch never has it (t66).
+* LDPCTX on the kernel stack saved SP in ISP (see LDPCTX above; t65).
+
+Found by VMS (README_MiSTer.md, *Booting OpenVMS*), and fixed:
+
+* INSQUE and REMQUE, r-vax's own microcode, wrote their links one after
+  the other and could fault in the middle: on a later link's page not
+  valid, or not writable, the instruction was restarted after the fix-up
+  with part of the queue already changed. The architecture does them only
+  "if all memory accesses can be completed", and the restart of a partial
+  operation is not the same operation: its operands are evaluated again
+  through the queue. REMQUE @0(R1) removed the next entry instead and left
+  the header pointing at the entry already gone; INSQUE E,@4(R2) (at the
+  tail) took E for its own predecessor. VMS's image rundown moves process
+  queues in P1 space, whose pages come and go, with just such a loop
+  (REMQUE @0(R1),R0 / INSQUE (R0),@4(R2)), and went round it for ever. Now
+  both check every location they write after the first write, and a memory
+  destination of REMQUE, before they write anything, as the reference
+  simulator does (t68). Akio Itoh found the REMQUE half first, on his Arty
+  S7 port, with OpenVMS 7.3's STARTUP hanging the same way (pull request #2,
+  t69; the two fixes are merged).
+* The interrupt microcode read the requested level (savpsw<20:16>, live)
+  twice: for the level, then to tell hardware from software. An interval
+  clock request coming in between sent a software interrupt at IPL 4 down
+  the hardware path, to SBIA register 2008 0050, which does not exist: a
+  machine check while initiating an interrupt, halt code 5, at VMS's boot
+  now and then. It reads the level once now. Found by Akio Itoh on the Arty
+  (pull request #3, t70: 4096 software interrupts with the clock at a
+  different moment each time; this core failed at pass 1857 before).
+
 ## How it was checked
 
-`tests/mmu/` holds 47 test programs in VAX assembler (assembled by
+`tests/mmu/` holds test programs in VAX assembler (those of this
+document below; the I/O ones are in [IO.md](IO.md), compatibility mode's in
+[CMODE.md](CMODE.md); assembled by
 `tools/vasm.py`). `tests/mmu/run.py` runs each one on the reference
 simulator and on a CPU-level test bench (`sim/cpu_tb/`: cpu, vcache, mmu and 8 MB of plain
 memory), and compares R0-R14, PSL, PC after the final HALT, and the memory
@@ -407,6 +482,23 @@ fault, its parameter, VA, PC, PSL and the PSL the handler ran with.
 | t41_octa | The two-byte (FD) opcodes and octaword operands: CLRO, MOVO, MOVAO, PUSHAO in every addressing mode; an opcode split across a page boundary; a destination running into an invalid page; AP, FP, SP as octaword registers (reserved addressing mode); undefined FD opcodes ([FPU.md](FPU.md)) |
 | t42_fpf, t43_fpd, t44_fpg, t45_fph | The F, D, G and H floating point instructions on random operands, with every floating exception and the integer overflow trap (generated: `tests/mmu/gen/mk_fp.py`) |
 | t46_fpexc | Floating faults in detail: frames, registers put back, TP with trace, CVTR's halves, dirty zeros, destinations and a POLY table running into an invalid page |
+| t65_ldpks | LDPCTX on the kernel stack, as NetBSD's soft interrupts use it: ISP stays where it was |
+| t66_acvmod | Access-control violations on modify operands (ADDL2, INCL, BISL2) and on a destination after a source on the same page; from user mode, NetBSD's relocation loop on a UR page with its code on a UR page: one fault, no write intent left for the instruction fetches |
+| t67_txidle | The 8600 console's transmitter with no line enabled: ID F with TXCS<7> set and one interrupt, a byte for ID F changing nothing, the line started again as VMS's console driver starts it |
+| t68_queflt | INSQUE and REMQUE with a link's page not valid or read only: the fault before anything is written, the queue as it was, one whole operation after the restart (VMS's image rundown loop) |
+| t69_remque_tnv | REMQUE with the successor's page not valid (Akio Itoh) |
+| t70_intlvl_race | A software interrupt at IPL 4 with the interval clock's request coming at 4096 different moments while it starts: both handlers once per pass (Akio Itoh) |
+| t71_krcalls | Code on a kernel read-only page, as 4.3BSD maps its text: CALLS, JSB, BSBW, a push; nothing faults (Akio Itoh) |
+| t72_wint_calls - t79_wint_nop | ADDL2 #11,(SP), then one instruction (CALLS, MOVL, PUSHL, ADDL2, MOVL to SP, BSBW, MOVL immediate, NOP) on a kernel read-only page: no write intent left for the fetch (Akio Itoh) |
+| t80_lc_ucode | The logical console alone, the microcode version request, the answer through RXDB, the terminal again, as VMS's SYSBOOT does (Akio Itoh) |
+| t81_lc_txint | The transmit interrupt for the logical console line, from the mask and from a byte it takes (Akio Itoh) |
+| t82_remque_p1 | REMQUE on a queue in P1 space, as VMS's (Akio Itoh) |
+| t83_brvdma | A BRRVR read while a Unibus device is master for a DMA burst (bench device only; the DW780's microsequencer now serves the burst first - found by Akio Itoh's DEUNA) |
+| t84_lc_arrays | The logical console's memory array configuration (function 13): 13, 02, 05, 00 for 32 MB, as the reference simulator; then the microcode version after it |
+| t85_dz_regs | The DZ11 on the Unibus (760100): registers, the 15 us master clear, 4.3BSD's probe interrupt, the transmitter scanner (noref: DEC's DZ11 manuals) |
+| t86_dz_maint | The DZ11's maintenance loop: character formats, the silo alarm, a full silo and an overrun |
+| t87_dz_intr | The DZ11's receiver and transmitter interrupts, one for each character and each TRDY |
+| t88_dz_line0 | The DZ11's line 0 through the bench's null modem: carrier, characters, a break (bench only) |
 
 ```
 make -C sim cputb                 # the CPU test bench
@@ -438,8 +530,8 @@ For the 8600, DEC's test of this part of the machine is **EVKAE, the VAX
 Privileged Architecture Exerciser**, which runs under the 8600 Diagnostic
 Supervisor (ZZ-EDSAA) from DEC's `VAX_MINIMUM_DIAGS.dsk`.
 
-The core has no disk controller yet, so the supervisor comes over as a
-memory image: `tests/evkae/mkdsimage.py` boots it in a VAX 8600 simulator on
+Before the core could boot from a disk (M9), the supervisor came over as
+a memory image: `tests/evkae/mkdsimage.py` boots it in a VAX 8600 simulator on
 the PC, loads EVKAE, and at the `DS>` prompt - where the supervisor runs
 with memory management off and polls the console - saves physical memory
 and appends the code (`tests/evkae/dsrestore.s`) that puts back the
@@ -453,7 +545,7 @@ EVKAE 6.5, test by test, on the core (full-system simulation):
 |---|---|---|
 | 1 | Interrupt Test | passes |
 | 2 | Exception Test | passes |
-| 3 | REI Instruction Test | fails: REI into compatibility mode |
+| 3 | REI Instruction Test | passes (since compatibility mode) |
 | 4 | Change Mode Instructions Test | passes |
 | 5 | Processor Register Instructions | passes |
 | 6 | Interval Timer | passes |
@@ -467,9 +559,9 @@ Test 3 returns with REI to a PSL with \<CM\> set and expects the PDP-11
 instruction there (a BPT) to come back as a compatibility mode exception
 (SCB 30, type 1). The 8600 has compatibility mode - "the 8600 includes all
 the instructions, architecturally defined processor registers, and
-compatibility mode" (SRM, chapter 8); the core does not have it yet, and
-does what the SRM asks of a processor without it, a reserved operand fault
-on the REI.
+compatibility mode" (SRM, chapter 8). Until the core had it, it did what
+the SRM asks of a processor without it, a reserved operand fault on the
+REI, and the test failed; it passes now ([CMODE.md](CMODE.md)).
 
 Test 8 exercises exactly the case where the frame of kernel stack not valid
 matters (see the next section). The core, which follows the SRM, passes it.
@@ -494,7 +586,6 @@ page of the VA, and the core's own value for the KSNV frame.
 
 ## Not done yet
 
-* PDP-11 compatibility mode (EVKAE test 3).
 * The console storage registers STXCS and STXDB.
 * PSL\<FPD\> for MOVTC and EDITPC (see [CIS.md](CIS.md)). They,
   CMPC3/CMPC5, LOCC, SKPC, SCANC, SPANC and the decimal instructions

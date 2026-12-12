@@ -334,8 +334,14 @@ int main(int argc, char **argv) {
 	bool halted_end = false;
 	uint64_t halt_at = 0, sent_at = 0, seen_at = 0;
 
+	const char *stopat = getenv("STOPAT");
 	while (cycles < maxc) {
 		tick();
+		static size_t stopat_n = 0;
+		if (stopat && rxtext.size() != stopat_n && (stopat_n = rxtext.size(), rxtext.find(stopat) != std::string::npos)) {
+			printf("\nSTOPAT %llu\n", (unsigned long long)cycles);
+			fflush(stdout); exit(0);
+		}
 		switch (st) {
 		case BOOT:
 			if (cycles >= wait) {

@@ -94,7 +94,7 @@ $(VIV)/arty_top_b.bit: $(CORE) $(OURS) rtl/arty_top_b.v $(SDSPI) \
 	mkdir -p $(VIV)
 	ln -sfn ../../$(R) $(VIV)/rtl
 	cp build/bootrom.hex $(VIV)/bootrom.hex
-	cd $(VIV) && . $(VIVADO_SETTINGS) && NIC=$(NIC) \
+	cd $(VIV) && . $(VIVADO_SETTINGS) && NIC=$(NIC) SYN_DIR=$(SYN_DIR) \
 	  vivado -mode batch -nojournal -log vivado.log -source ../../tcl/build.tcl
 
 program: $(VIV)/arty_top_b.bit
@@ -128,7 +128,7 @@ simb: $(SIMB_DIR)/Vsim_b_top
 $(SIMB_DIR)/Vsim_b_top: $(SIMB_SRC) sim/tb_arty.cpp sim/w5500_model.h $(SIMB_DEP)
 	verilator --cc --exe --build -j 4 -O2 -Wno-fatal -Wno-WIDTH -Wno-TIMESCALEMOD \
 	  -DMISTER -DCLKPERBIT=16 -DCACHEIDX=10 -DCLK_MHZ=$(CLK_MHZ) -DVAX_EXT_MEM \
-	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ $(SIMB_NIC) $(SIMB_ROM) $(SIM_DEFS) \
+	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ -DVAX_NO_CMODE $(SIMB_NIC) $(SIMB_ROM) $(SIM_DEFS) \
 	  -GCLK_HZ=$(CLK_MHZ)000000 -GUART_CLKS=$(SIM_UART_CLKS) \
 	  -I$(R) --top-module sim_b_top -Mdir $(SIMB_DIR) $(SIMB_SRC) $(CURDIR)/sim/tb_arty.cpp \
 	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DETH_MODEL $(SIMB_NICC) -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \

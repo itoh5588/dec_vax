@@ -569,6 +569,13 @@ module cpu #(
 	reg		psl_is, psl_fpd;
 	reg		psl_tp;		/* PSL<TP>, trace pending */
 initial psl_tp = 1'b0;
+	/* VAX_NO_CMODE (the Arty S7 port): PSL<CM> is never set, so the
+	   compatibility mode logic is never used and synthesis removes it */
+`ifdef VAX_NO_CMODE
+`define CM_BIT(x) 1'b0
+`else
+`define CM_BIT(x) (x)
+`endif
 	reg		psl_cm;		/* PSL<CM>, PDP-11 compatibility mode */
 initial psl_cm = 1'b0;
 	reg [1:0]	cur_mod, prv_mod;
@@ -2537,7 +2544,7 @@ if (debug & alu_ack) $fdisplay(32'h80000002, "EXEC2: stb %d ack %d enable %d ste
 			0: ;
 			1: { psl_cm, psl_tp, psl_fpd, psl_is, cur_mod, prv_mod,
 			     psl_ipl, tx_intack, rx_intack, psw } <=
-			    { alu_res[31], alu_res[30], alu_res[27], alu_res[26],
+			    { `CM_BIT(alu_res[31]), alu_res[30], alu_res[27], alu_res[26],
 			      alu_res[25:24], alu_res[23:22], alu_res[20:16],
 			      alu_res[15:14], alu_res[7:0] };
 			2: argd[0] <= alu_res;
@@ -3053,7 +3060,7 @@ if (debug) $fdisplay(32'h80000002, "S_READMEM2: addr %x dat %x pc %x size %d", c
 			if (xrestore) begin
 				curpc <= oldpc;
 				{ psl_cm, psl_fpd, psl_is, cur_mod, prv_mod, psl_ipl,
-				  psw } <= { oldpsl[31], oldpsl[27:22], oldpsl[20:16],
+				  psw } <= { `CM_BIT(oldpsl[31]), oldpsl[27:22], oldpsl[20:16],
 				  oldpsl[7:0] };
 			end
 			/* a fault: TP is cleared in the saved PSL */

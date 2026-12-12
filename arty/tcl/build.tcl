@@ -46,8 +46,12 @@ read_xdc ../../xdc/arty_s7_50_b.xdc
 if {$nic eq "ARTY_WZ=1"} { read_xdc ../../xdc/arty_wz.xdc }
 
 set_param general.maxThreads 8
-synth_design -top $top -part $part -include_dirs $R \
-    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1 $nic]
+# SYN_DIR in the environment: a synth_design directive (AreaOptimized_high
+# when the design does not fit the XC7S50 otherwise)
+set syndir {}
+if {[info exists ::env(SYN_DIR)] && $::env(SYN_DIR) ne ""} { set syndir [list -directive $::env(SYN_DIR)] }
+synth_design -top $top -part $part -include_dirs $R {*}$syndir \
+    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1 VAX_NO_CMODE=1 $nic]
 write_checkpoint -force syn.dcp
 report_utilization -file syn_util.rpt
 report_utilization -hierarchical -hierarchical_depth 4 -file syn_util_h.rpt

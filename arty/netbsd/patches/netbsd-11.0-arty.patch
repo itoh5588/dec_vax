@@ -1,0 +1,39 @@
+--- a/sys/arch/vax/mba/hp.c	2026-12-12 14:39:26.123255202 +0900
++++ b/sys/arch/vax/mba/hp.c	2026-12-12 14:39:26.130278604 +0900
+@@ -186,7 +186,7 @@
+ 	/*
+ 	 * Read in label.
+ 	 */
+-	if ((msg = readdisklabel(makedev(0, device_unit(self) * 8), hpstrategy,
++	if ((msg = readdisklabel(makedev(0, device_unit(self) * 8 + RAW_PART), hpstrategy,
+ 	    dl, NULL)) != NULL)
+ 		printf(": %s", msg);
+ 	printf(": %s, size = %d sectors\n", dl->d_typename, dl->d_secperunit);
+--- a/sys/arch/vax/vax/disksubr.c	2026-12-12 14:39:26.125627389 +0900
++++ b/sys/arch/vax/vax/disksubr.c	2026-12-12 14:39:26.232047803 +0900
+@@ -275,10 +275,11 @@
+ 	} else {
+ 		long xaddr = (long)addr;
+ 		if (xaddr & 0x40000000)
+-			pte = &p->p_vmspace->vm_map.pmap->pm_p1br[xaddr &
+-			    ~0x40000000];
++			pte = &p->p_vmspace->vm_map.pmap->pm_p1br[(xaddr &
++			    ~0x40000000) >> VAX_PGSHIFT];
+ 		else
+-			pte = &p->p_vmspace->vm_map.pmap->pm_p0br[xaddr];
++			pte = &p->p_vmspace->vm_map.pmap->pm_p0br[xaddr >>
++			    VAX_PGSHIFT];
+ 	}
+ 
+ 	if (map) {
+--- a/sys/dev/qbus/files.uba	2026-12-12 14:39:26.127868972 +0900
++++ b/sys/dev/qbus/files.uba	2026-12-12 14:39:26.235104303 +0900
+@@ -96,3 +96,8 @@
+ device  rf: disk
+ attach  rf at rfc
+ file	dev/qbus/rf.c				rf | rfc needs-flag
++
++# WZ: a WIZnet W5500 on the Unibus (the Arty S7's FPGA VAX 8600)
++device	wz: ifnet, ether, arp
++attach	wz at uba
++file	dev/qbus/if_wz.c			wz

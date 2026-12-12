@@ -1,0 +1,7 @@
+# ARTY - NetBSD/vax GENERIC with WZ, for the Arty S7's FPGA VAX 8600
+# (WZ bitstream: make bit NIC=wz). GENERIC's de0 is still there for the
+# DEUNA bitstream; on the WZ one its probe finds nothing at 0174510.
+
+include "arch/vax/conf/GENERIC"
+
+wz0		at uba? csr 0164100 flags 0	# W5500 (arty_wz.v)

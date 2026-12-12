@@ -3,12 +3,15 @@
 # Copyright (c) 2026 Akio Itoh
 """mkvmsboot.py - a download frame that boots VMS through VMB.
 
-    mkvmsboot.py vmb.exe [-u UNIT] [--todr now|none|HEX] -o vmsboot.vxld
+    mkvmsboot.py vmb.exe [-u UNIT] [--r5 HEX] [--todr now|none|HEX] -o vmsboot.vxld
 
 VMB.EXE (open-simh's vmb.exe) goes at 200 and a start at 18000 that sets
 the registers as the 8600 console does for a Massbus disk (R0=0, R1=8 the
 RH780's TR, R2=0, R3=UNIT, R4=0, R5=80 to skip VMB's memory test, SP=200)
 and jumps to VMB. The frame (tools/mkvxld.py) starts at 18000.
+
+--r5 sets the boot flags (default 80). NetBSD: --r5 88, VMB reads the
+disk's boot block (R5<3>) and starts it, as upstream's OSD Boot Flags 8.
 
 --todr now (the default) first writes the TODR in VMS's form, as SIMH's
 8600 does: 10000000 + hundredths of a second since 1 January, local time,
@@ -41,7 +44,7 @@ def vms_todr(t=None):
     return 0x10000000 + sec * 100 + int((t % 1) * 100)
 
 
-def stub(unit, todr):
+def stub(unit, todr, r5=0x80):
     code = b''
     if todr is not None:
         code += b'\xDA\x8F' + struct.pack('<I', todr) + bytes([IPR_TODR])
@@ -50,17 +53,17 @@ def stub(unit, todr):
              b'\xD4\x52')                                 # clrl r2
     code += b'\xD4\x53' if unit == 0 else b'\xD0' + bytes([unit, 0x53])
     code += (b'\xD4\x54'                                  # clrl r4
-             b'\xD0\x8F' + struct.pack('<I', 0x80) + b'\x55'
+             b'\xD0\x8F' + struct.pack('<I', r5) + b'\x55'
              b'\xD0\x8F' + struct.pack('<I', VMB_AT) + b'\x5E'
              b'\x17\x9F' + struct.pack('<I', VMB_AT))     # jmp @#200
     return code
 
 
-def build(vmb, unit=0, todr=None):
+def build(vmb, unit=0, todr=None, r5=0x80):
     if len(vmb) > START - VMB_AT:
         raise ValueError('VMB is %d bytes, more than fits below %X'
                          % (len(vmb), START))
-    data = vmb + bytes(START - VMB_AT - len(vmb)) + stub(unit, todr)
+    data = vmb + bytes(START - VMB_AT - len(vmb)) + stub(unit, todr, r5)
     return frame(data, VMB_AT, START)
 
 
@@ -77,6 +80,7 @@ def main():
     ap.add_argument('vmb')
     ap.add_argument('-u', '--unit', type=int, default=0,
                     help='RP07 unit (0..63)')
+    ap.add_argument('--r5', default='80', help='boot flags, hex (NetBSD: 88)')
     ap.add_argument('--todr', default='now', help='now, none or hex')
     ap.add_argument('-o', '--output', required=True)
     a = ap.parse_args()
@@ -84,9 +88,9 @@ def main():
     with open(a.vmb, 'rb') as f:
         vmb = f.read()
     with open(a.output, 'wb') as f:
-        f.write(build(vmb, a.unit, todr))
-    print('%s: VMB %d bytes at %X, start %X, unit %d, TODR %s' % (
-        a.output, len(vmb), VMB_AT, START, a.unit,
+        f.write(build(vmb, a.unit, todr, int(a.r5, 16)))
+    print('%s: VMB %d bytes at %X, start %X, unit %d, R5 %s, TODR %s' % (
+        a.output, len(vmb), VMB_AT, START, a.unit, a.r5.upper(),
         'unchanged' if todr is None else '%08X' % todr))
     return 0
 

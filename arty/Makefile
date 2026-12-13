@@ -75,14 +75,19 @@ build/mig/ip/mig_ddr3/mig_ddr3.xci: tcl/mig.tcl tcl/mkmigprj.py
 # build/vivado/rtl -> the core's rtl/ (the microcode's $readmemh paths
 # start with rtl/)
 # NIC=wz (make simb, bit, program, flash): WZ (arty_wz.v) in place of the
-# DEUNA, in build/simbwz, build/vivadowz
+# DEUNA, in build/simbwz, build/vivadowz; NIC=none: no Ethernet, in
+# build/simbnone, build/vivadonone
 ifeq ($(NIC),wz)
 SIMB_NIC = -DARTY_WZ
-SIMB_NICC = -DETH_INT
+SIMB_NICC = -DETH_MODEL -DETH_INT
 SIMB_SFX = wz
+else ifeq ($(NIC),none)
+SIMB_NIC =
+SIMB_NICC =
+SIMB_SFX = none
 else
 SIMB_NIC = -DARTY_DEUNA
-SIMB_NICC =
+SIMB_NICC = -DETH_MODEL
 SIMB_SFX =
 endif
 VIV = build/vivado$(SIMB_SFX)
@@ -90,11 +95,11 @@ VIV = build/vivado$(SIMB_SFX)
 bit: $(VIV)/arty_top_b.bit
 
 $(VIV)/arty_top_b.bit: $(CORE) $(OURS) rtl/arty_top_b.v $(SDSPI) \
-      xdc/arty_s7_50_b.xdc xdc/arty_wz.xdc tcl/build.tcl build/mig/ip/mig_ddr3/mig_ddr3.xci build/bootrom.hex
+      xdc/arty_s7_50_b.xdc xdc/arty_eth.xdc xdc/arty_wz.xdc tcl/build.tcl build/mig/ip/mig_ddr3/mig_ddr3.xci build/bootrom.hex
 	mkdir -p $(VIV)
 	ln -sfn ../../$(R) $(VIV)/rtl
 	cp build/bootrom.hex $(VIV)/bootrom.hex
-	cd $(VIV) && . $(VIVADO_SETTINGS) && NIC=$(NIC) SYN_DIR=$(SYN_DIR) \
+	cd $(VIV) && . $(VIVADO_SETTINGS) && NIC=$(NIC) SYN_DIR=$(SYN_DIR) OPT_DIR=$(OPT_DIR) \
 	  vivado -mode batch -nojournal -log vivado.log -source ../../tcl/build.tcl
 
 program: $(VIV)/arty_top_b.bit
@@ -131,7 +136,7 @@ $(SIMB_DIR)/Vsim_b_top: $(SIMB_SRC) sim/tb_arty.cpp sim/w5500_model.h $(SIMB_DEP
 	  -DARTY_MEM_KB=32768 -DARTY_SD -DVAX_UNIBUS -DARTY_DZ -DVAX_NO_CMODE $(SIMB_NIC) $(SIMB_ROM) $(SIM_DEFS) \
 	  -GCLK_HZ=$(CLK_MHZ)000000 -GUART_CLKS=$(SIM_UART_CLKS) \
 	  -I$(R) --top-module sim_b_top -Mdir $(SIMB_DIR) $(SIMB_SRC) $(CURDIR)/sim/tb_arty.cpp \
-	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE -DETH_MODEL $(SIMB_NICC) -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
+	  -CFLAGS "-O1 -w -DUART_CLKS=$(SIM_UART_CLKS) -DTWO_CLOCKS -DSD_MODEL -DDZ_LINE $(SIMB_NICC) -I$(CURDIR)/sim -DTOPCLASS=Vsim_b_top -DTOPHDR='\"Vsim_b_top.h\"'" \
 	  -o Vsim_b_top
 
 # from build/ (rtl -> the core's rtl/, for the microcode); no download:

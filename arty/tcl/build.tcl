@@ -19,11 +19,15 @@ set fork {
   mister/vax_mba.v mister/vax_rp07.v mister/vax_io.v mister/vax_core.v
 }
 set ours { arty_mem_mig.v arty_sdcard.v arty_dz11.v arty_deuna.v arty_wz.v arty_sys.v arty_top_b.v }
-# NIC=wz in the environment (make bit NIC=wz): WZ in place of the DEUNA
-if {[info exists ::env(NIC)] && $::env(NIC) eq "wz"} {
-  set nic ARTY_WZ=1
+# NIC in the environment: wz (make bit NIC=wz) WZ in place of the DEUNA;
+# none (NIC=none) no Ethernet at all; otherwise the DEUNA
+set nicenv [expr {[info exists ::env(NIC)] ? $::env(NIC) : ""}]
+if {$nicenv eq "wz"} {
+  set nic [list ARTY_WZ=1]
+} elseif {$nicenv eq "none"} {
+  set nic [list]
 } else {
-  set nic ARTY_DEUNA=1
+  set nic [list ARTY_DEUNA=1]
 }
 
 # Vivado reads all files as one compilation unit: a `default_nettype none in
@@ -43,6 +47,7 @@ foreach f $ours { read_fixed $A/$f src/arty/$f }
 read_vhdl [list $A/sdspi/slvtypes.vhd $A/sdspi/sdspi_phy.vhd $A/sdspi/sdspi_ctl.vhd]
 read_ip ../mig/ip/mig_ddr3/mig_ddr3.xci
 read_xdc ../../xdc/arty_s7_50_b.xdc
+if {[llength $nic] > 0} { read_xdc ../../xdc/arty_eth.xdc }
 if {$nic eq "ARTY_WZ=1"} { read_xdc ../../xdc/arty_wz.xdc }
 
 set_param general.maxThreads 8
@@ -51,13 +56,18 @@ set_param general.maxThreads 8
 set syndir {}
 if {[info exists ::env(SYN_DIR)] && $::env(SYN_DIR) ne ""} { set syndir [list -directive $::env(SYN_DIR)] }
 synth_design -top $top -part $part -include_dirs $R {*}$syndir \
-    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1 VAX_NO_CMODE=1 $nic]
+    -verilog_define [list MISTER=1 CLKPERBIT=16 CACHEIDX=10 CLK_MHZ=$clkmhz VAX_EXT_MEM=1 ARTY_MEM_KB=32768 ARTY_SD=1 ARTY_BOOTROM=1 VAX_UNIBUS=1 ARTY_DZ=1 VAX_NO_CMODE=1 {*}$nic]
 write_checkpoint -force syn.dcp
 report_utilization -file syn_util.rpt
 report_utilization -hierarchical -hierarchical_depth 4 -file syn_util_h.rpt
 report_ram_utilization -file syn_ram.rpt
 
-opt_design
+# the area-oriented opt_design: since the upstream speed work the default
+# one leaves too many LUTs to place in the XC7S50 (OPT_DIR=Default in the
+# environment: the plain opt_design)
+set optdir ExploreArea
+if {[info exists ::env(OPT_DIR)] && $::env(OPT_DIR) ne ""} { set optdir $::env(OPT_DIR) }
+opt_design -directive $optdir
 place_design
 phys_opt_design
 route_design

@@ -85,6 +85,8 @@ module vax_core #(
 	output            stat_hit,
 	output            stat_miss,
 	output            cpu_halted,
+	output            cpu_reboot,    // CPU reboot request: one clock, the
+	                                 // CPU halts (code 11) right after
 
 	// SDRAM (split data bus)
 	output     [12:0] sd_a,
@@ -214,6 +216,7 @@ module vax_core #(
 		.TODR_LD_I  (todr_ld),
 		.TODR_I     (todr_val),
 		.cpu_halted (cpu_halted),
+		.cpu_reboot (cpu_reboot),
 		.cpu_mcheck (mcheck),
 
 		.IO_ERR_I   (io_err),

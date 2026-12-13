@@ -337,6 +337,14 @@ int main(int argc, char **argv) {
 	const char *stopat = getenv("STOPAT");
 	while (cycles < maxc) {
 		tick();
+		// the boot ROM's reboot (arty_top_b resets the system on it)
+		if (tb->reboot_req) {
+			printf("\nREBOOT_REQ %llu\n", (unsigned long long)cycles);
+			fflush(stdout);
+			tb->rst = 1;
+			for (int i = 0; i < 20; i++) tick();
+			tb->rst = 0;
+		}
 		static size_t stopat_n = 0;
 		if (stopat && rxtext.size() != stopat_n && (stopat_n = rxtext.size(), rxtext.find(stopat) != std::string::npos)) {
 			printf("\nSTOPAT %llu\n", (unsigned long long)cycles);

@@ -16,11 +16,12 @@
 //                  does. It waits for the memory and, with ARTY_SD, for
 //                  the card; no_autoboot high (a switch) leaves it out.
 //    reboot        (ARTY_BOOTROM) the VAX 8600 console's reboot: 4.3BSD's
-//                  reboot writes TXDB_BOOT (F02h; on the line, 02h) and
-//                  halts. 02h out of the CPU and a halt within a second
-//                  ask for a reset (reboot_req), and so for the boot ROM
-//                  again. A plain halt (halt, or a halt in a panic without
-//                  reboot) stays in the console monitor.
+//                  reboot writes 02h (TXDB_BOOT) to the logical console;
+//                  cons86.v takes it (cpu_reboot, one clock) and halts
+//                  the CPU (code 11). The request and a halt within a
+//                  second ask for a reset (reboot_req), and so for the
+//                  boot ROM again. A plain halt (halt, Ctrl+P, a halt in a
+//                  panic without reboot) stays in the console monitor.
 //
 //  UART: 8N1 at CLK_HZ / UART_CLKS baud (115200 on the board). Everything
 //  received goes to the console, except:
@@ -434,6 +435,8 @@ module arty_sys #(
 	wire  [3:0] ne_bg = ub_bg & ~ub_bg_q & ~dz_br;
 `endif
 
+	wire        cpu_reboot;                 // the CPU reboot request (cons86)
+
 	// the console's map shows the memory in megabytes (one for the block
 	// RAM of track A); above the memory really there, references are
 	// non-existent memory (a machine check), as on a VAX with less
@@ -482,6 +485,7 @@ module arty_sys #(
 		.stat_hit   (),
 		.stat_miss  (stat_miss),
 		.cpu_halted (cpu_halted),
+		.cpu_reboot (cpu_reboot),
 
 		.sd_a       (),
 		.sd_ba      (),
@@ -720,7 +724,7 @@ module arty_sys #(
 	// in reset during a frame); the answer still wins if they did
 `ifdef ARTY_BOOTROM
 	// ---------------------------------------------------- reboot
-	localparam [31:0] RB_WIN = CLK_HZ;      // 02h, then a halt within 1 s
+	localparam [31:0] RB_WIN = CLK_HZ;      // the request, then a halt in 1 s
 	reg [31:0] rb_tmr;
 	reg        rb_halted;
 	initial begin
@@ -734,8 +738,8 @@ module arty_sys #(
 		if (rst || rst_cpu)
 			rb_tmr <= 32'd0;
 		else begin
-			if (tto_valid)
-				rb_tmr <= (tto_data == 8'h02) ? RB_WIN : 32'd0;
+			if (cpu_reboot)
+				rb_tmr <= RB_WIN;
 			else if (rb_tmr != 32'd0)
 				rb_tmr <= rb_tmr - 32'd1;
 			if (cpu_halted && !rb_halted && rb_tmr != 32'd0) begin

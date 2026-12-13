@@ -18,7 +18,8 @@ module sim_b_top #(
 	input  uart_rxd,
 	output uart_txd,
 	output cpu_halted,
-	output cpu_running
+	output cpu_running,
+	output reboot_req      // the boot ROM's reboot: the bench resets
 `ifdef ARTY_DZ
 	,
 	output dz_txd,
@@ -64,7 +65,7 @@ module sim_b_top #(
 `else
 		.rom_vms(1'b0),
 `endif
-		.reboot_req (),
+		.reboot_req (reboot_req),
 `endif
 `ifdef ARTY_DZ
 		.dz_txd     (dz_txd),
@@ -182,6 +183,9 @@ module sim_b_top #(
 	end
 `endif
 
+`ifndef ARTY_BOOTROM
+	assign reboot_req = 1'b0;
+`endif
 endmodule
 
 `default_nettype wire

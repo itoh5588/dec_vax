@@ -71,6 +71,7 @@
 #define	SCR_CLOSE	0x10
 #define	SCR_SEND	0x20
 #define	SCR_RECV	0x40
+#define	WZ_CRWAIT	1000	/* reads of Sn_CR, waiting for 0 */
 #define	SIR_SENDOK	0x10
 #define	SIR_RECV	0x04
 #define	SSR_MACRAW	0x42
@@ -116,7 +117,7 @@ struct wzdiag {
 	uint16_t	wd_ttxrd;	/* Sn_TX_RD */
 	uint16_t	wd_ttxwr;	/* Sn_TX_WR */
 	uint16_t	wd_tlastwr;	/* the TX_WR the driver wrote */
-	uint16_t	wd_pad;
+	uint16_t	wd_crtmo;	/* Sn_CR not cleared after a command */
 };
 
 #endif /* _DEV_QBUS_IF_WZREG_H_ */

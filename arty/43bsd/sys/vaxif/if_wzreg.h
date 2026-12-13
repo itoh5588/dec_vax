@@ -70,6 +70,7 @@ struct wzdevice {
 #define	SCR_CLOSE	0x10
 #define	SCR_SEND	0x20
 #define	SCR_RECV	0x40
+#define	WZ_CRWAIT	1000	/* reads of Sn_CR, waiting for 0 */
 #define	SIR_SENDOK	0x10
 #define	SIR_RECV	0x04
 #define	SSR_MACRAW	0x42
@@ -124,6 +125,6 @@ struct wzdiag {
 	u_short	wd_ttxfsr;		/* Sn_TX_FSR */
 	u_short	wd_ttxrd, wd_ttxwr;	/* Sn_TX_RD, Sn_TX_WR */
 	u_short	wd_tlastwr;		/* the TX_WR the driver wrote */
-	u_short	wd_tpad;
+	u_short	wd_crtmo;		/* Sn_CR not cleared after a command */
 };
 #define	SIOCGWZDIAG	_IOWR(i,41, struct wzdiag)

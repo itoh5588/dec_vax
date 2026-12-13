@@ -38,7 +38,7 @@ struct wzdiag {
 	long	wd_nsend, wd_nsendok, wd_nrecv;
 	long	wd_tmo;
 	u_char	wd_tcr, wd_tir;
-	u_short	wd_ttxfsr, wd_ttxrd, wd_ttxwr, wd_tlastwr, wd_tpad;
+	u_short	wd_ttxfsr, wd_ttxrd, wd_ttxwr, wd_tlastwr, wd_crtmo;
 };
 #define	SIOCGWZDIAG	_IOWR(i,41, struct wzdiag)
 
@@ -95,5 +95,8 @@ main(argc, argv)
 		printf("timeout: #%ld: CR %02x IR %02x TX_FSR %04x RD %04x WR %04x (wrote %04x)\n",
 		    wd.wd_tmo, wd.wd_tcr, wd.wd_tir, wd.wd_ttxfsr,
 		    wd.wd_ttxrd, wd.wd_ttxwr, wd.wd_tlastwr);
+	if (wd.wd_crtmo)
+		printf("Sn_CR:   %u commands not taken by the chip\n",
+		    wd.wd_crtmo);
 	exit(0);
 }

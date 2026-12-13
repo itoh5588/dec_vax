@@ -66,5 +66,8 @@ main(int argc, char **argv)
 		printf("timeout: #%u: CR %02x IR %02x TX_FSR %04x RD %04x"
 		    " WR %04x (wrote %04x)\n", d.wd_txtmo, d.wd_tcr, d.wd_tir,
 		    d.wd_ttxfsr, d.wd_ttxrd, d.wd_ttxwr, d.wd_tlastwr);
+	if (d.wd_crtmo)
+		printf("Sn_CR:   %u commands not taken by the chip\n",
+		    d.wd_crtmo);
 	return 0;
 }

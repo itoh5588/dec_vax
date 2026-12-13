@@ -138,6 +138,25 @@ wzw16(struct wz_softc *sc, int bsb, int off, int v)
 }
 
 /*
+ * A command to socket 0: Sn_CR is written, and reads 0 again when the
+ * chip has taken the command (W5500 datasheet, Sn_CR). The next command
+ * or the next read of what this one changes waits for that. A chip that
+ * never clears it is counted (wd_crtmo) and left; the tick's timeout
+ * then deals with the frame.
+ */
+static void
+wzcmd(struct wz_softc *sc, int cmd)
+{
+	int i;
+
+	wzw8(sc, WZB_S0, S_CR, cmd);
+	for (i = 0; i < WZ_CRWAIT; i++)
+		if (wzr8(sc, WZB_S0, S_CR) == 0)
+			return;
+	sc->sc_diag.wd_crtmo++;
+}
+
+/*
  * Match: an interrupt by FRC, so the Unibus code finds the vector; then
  * the chip's version.
  */
@@ -256,7 +275,7 @@ wz_chipinit(struct wz_softc *sc)
 	wzw8(sc, WZB_S0, S_RXBUF_SIZE, 16);
 	wzw8(sc, WZB_S0, S_TXBUF_SIZE, 16);
 	wzw8(sc, WZB_S0, S_MR, SMR_MACRAW | SMR_MFEN);
-	wzw8(sc, WZB_S0, S_CR, SCR_OPEN);
+	wzcmd(sc, SCR_OPEN);
 	for (i = 0; i < 1000; i++) {
 		if (wzr8(sc, WZB_S0, S_SR) == SSR_MACRAW)
 			break;
@@ -309,7 +328,7 @@ wzstop(struct ifnet *ifp, int disable)
 	s = splnet();
 	callout_stop(&sc->sc_tick);
 	if (sc->sc_flags & WSF_RUNNING)
-		wzw8(sc, WZB_S0, S_CR, SCR_CLOSE);
+		wzcmd(sc, SCR_CLOSE);
 	sc->sc_ie = 0;
 	WZ_WCSR(sc, WZ_CSR, 0);
 	sc->sc_flags = 0;
@@ -387,7 +406,7 @@ wz_send(struct wz_softc *sc)
 		WZ_WCSR(sc, WZ_DATB, ((uint8_t *)sc->sc_txbuf)[len - 1]);
 	WZCLOSE(sc);
 	wzw16(sc, WZB_S0, S_TX_WR, (wr + len) & 0xffff);
-	wzw8(sc, WZB_S0, S_CR, SCR_SEND);
+	wzcmd(sc, SCR_SEND);
 	sc->sc_diag.wd_lastwr = (wr + len) & 0xffff;
 	sc->sc_diag.wd_nsend++;
 	sc->sc_flags |= WSF_TXBUSY;
@@ -482,7 +501,7 @@ wz_recv(struct wz_softc *sc)
 		/* the rest of a frame not taken is left; RX_RD moves past */
 		WZCLOSE(sc);
 		wzw16(sc, WZB_S0, S_RX_RD, (rd + 2 + len) & 0xffff);
-		wzw8(sc, WZB_S0, S_CR, SCR_RECV);
+		wzcmd(sc, SCR_RECV);
 		sc->sc_diag.wd_nrecv++;
 		if (m == NULL) {
 			if_statinc(ifp, if_ierrors);

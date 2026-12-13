@@ -143,6 +143,29 @@ wzw16(ws, bsb, off, v)
 }
 
 /*
+ * A command to socket 0: Sn_CR is written, and reads 0 again when the
+ * chip has taken the command (W5500 datasheet, Sn_CR). The next command
+ * or the next read of what this one changes waits for that. A chip that
+ * never clears it is counted (wd_crtmo) and left; the watch routine's
+ * timeout then deals with the frame.
+ */
+wzcmd(ws, cmd)
+	register struct wz_softc *ws;
+	int cmd;
+{
+	register int i;
+
+	wzw8(ws, WZB_S0, S_CR, cmd);
+	for (i = 0; i < WZ_CRWAIT; i++)
+		if (wzr8(ws, WZB_S0, S_CR) == 0)
+			return;
+	ws->ws_diag.wd_crtmo++;
+	if (wzdebug)
+		log(LOG_WARNING, "wz%d: Sn_CR %x not cleared\n",
+		    ws->ws_if.if_unit, cmd);
+}
+
+/*
  * Probe: an interrupt by FRC, so autoconf finds the vector; then the
  * chip's version.
  */
@@ -272,7 +295,7 @@ wzinit(unit)
 	wzw8(ws, WZB_S0, S_RXBUF_SIZE, 16);
 	wzw8(ws, WZB_S0, S_TXBUF_SIZE, 16);
 	wzw8(ws, WZB_S0, S_MR, SMR_MACRAW | SMR_MFEN);
-	wzw8(ws, WZB_S0, S_CR, SCR_OPEN);
+	wzcmd(ws, SCR_OPEN);
 	for (i = 0; i < 1000; i++) {
 		if (wzr8(ws, WZB_S0, S_SR) == SSR_MACRAW)
 			break;
@@ -350,7 +373,7 @@ wzstart(unit)
 	WZCLOSE(ws);
 	m_freem(m0);
 	wzw16(ws, WZB_S0, S_TX_WR, (wr + tot) & 0xffff);
-	wzw8(ws, WZB_S0, S_CR, SCR_SEND);
+	wzcmd(ws, SCR_SEND);
 	ws->ws_diag.wd_lastwr = (wr + tot) & 0xffff;
 	ws->ws_diag.wd_nsend++;
 	ws->ws_flags |= WSF_TXBUSY;
@@ -435,7 +458,7 @@ wzrecv(unit)
 		WZCLOSE(ws);
 		wzw16(ws, WZB_S0, S_RX_RD,
 		    (rd + 2 + sizeof (struct ether_header) + len) & 0xffff);
-		wzw8(ws, WZB_S0, S_CR, SCR_RECV);
+		wzcmd(ws, SCR_RECV);
 		ws->ws_diag.wd_nrecv++;
 		if (m == 0)
 			continue;
@@ -748,7 +771,7 @@ wzioctl(ifp, cmd, data)
 	case SIOCSIFFLAGS:
 		if ((ifp->if_flags & IFF_UP) == 0 &&
 		    ws->ws_flags & WSF_RUNNING) {
-			wzw8(ws, WZB_S0, S_CR, SCR_CLOSE);
+			wzcmd(ws, SCR_CLOSE);
 			ws->ws_ie = 0;
 			ws->ws_dev->wzcsr = 0;
 			ws->ws_flags = 0;

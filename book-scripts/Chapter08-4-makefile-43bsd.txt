@@ -1,0 +1,15 @@
+# 第8章「Makefile に一行を足す」
+# 打つ場所: SIMH で動く 4.3BSD の、単一ユーザーの # プロンプト。
+# 73p で cd lib; make ${MFLAGS} clean の行が出ることを確かめてから先へ進む。
+# sleep 2 の行の先頭はタブ。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+ed /usr/src/Makefile
+73p
+73a
+	sleep 2
+.
+w
+q
+sync; umount /dev/hp0g; umount /dev/hp0h; sync
+/etc/halt

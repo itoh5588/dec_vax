@@ -1,0 +1,16 @@
+# 第10章「ほかの利用者とやりとりする」
+# 打つ場所: 基板の VMS の $ プロンプト（DEMO）。
+# SEND の後は、To:、Subj:、本文への入力。<Ctrl-Z> で送る。
+# 二つ目の MAIL からは、SYSTEM でログインし直してから打つ。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+MAIL
+SEND
+SYSTEM
+Hello
+Greetings from DEMO.
+<Ctrl-Z>
+EXIT
+MAIL
+READ
+EXIT

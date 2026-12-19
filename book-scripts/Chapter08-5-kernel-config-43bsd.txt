@@ -1,0 +1,18 @@
+# 第8章「設定ファイルを作る」
+# 打つ場所: 基板の 4.3BSD の # プロンプト（root）。日時は本文に従って選ぶ（配布イメージの読者は 8612311200）。
+# /VAX780/d から q までは ed への入力。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+date 8612131400
+cd /sys/conf
+cp GENERIC ARTY
+ed ARTY
+/VAX780/d
+/VAX750/d
+/VAX730/d
+/^ident/s/GENERIC/ARTY/p
+/swap generic/s/swap generic/root on hp0 swap on hp0b/p
+/hkvmunix/d
+/hpvmunix/d
+w
+q

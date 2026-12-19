@@ -1,0 +1,13 @@
+# 第10章「自分の利用者を作る」
+# 打つ場所: 基板の VMS の $ プロンプト（SYSTEM）。
+# ADD と EXIT は UAF> への入力。TEMP1986 は最初のログインで変える仮のパスワード。
+# 最後の二行は、DEMO でログインし直してから打つ。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+SET DEFAULT SYS$SYSTEM
+MCR AUTHORIZE
+ADD DEMO/PASSWORD=TEMP1986/UIC=[200,1]/DEVICE=SYS$SYSDEVICE/DIRECTORY=[DEMO]/OWNER="Demo User"
+EXIT
+CREATE/DIRECTORY SYS$SYSDEVICE:[DEMO]/OWNER=[200,1]
+SET PASSWORD
+SHOW DEFAULT

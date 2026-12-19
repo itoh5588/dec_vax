@@ -1,0 +1,22 @@
+# 第7章「浮動小数点」
+# 打つ場所: 基板の 4.3BSD の % プロンプト（demo）。
+# a から q までは ed への入力。字下げはタブ。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+ed fp.c
+a
+#include <stdio.h>
+#include <math.h>
+
+main()
+{
+	int i;
+
+	for (i = 1; i <= 4; i++)
+		printf("sqrt(%d) = %.6f\n", i, sqrt((double)i));
+}
+.
+w
+q
+cc -o fp fp.c -lm
+./fp

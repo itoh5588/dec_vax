@@ -1,0 +1,14 @@
+# 第7章「`vi` を使う」「マニュアルを読む」「ゲームで遊ぶ」「カーネルのソースを眺める」
+# 打つ場所: 基板の 4.3BSD の % プロンプト（demo）。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+echo $TERM
+setenv TERM vt100
+man cal | col -b | head -14
+apropos editor
+cal 12 1986
+ls /usr/games
+/usr/games/fortune
+/usr/games/factor 1986
+ls /usr/sys
+grep VAX_8600 /usr/sys/vax/cpu.h

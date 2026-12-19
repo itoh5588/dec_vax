@@ -1,0 +1,22 @@
+# 第7章「`ed` で書き、`cc` でコンパイルする」
+# 打つ場所: 基板の 4.3BSD の % プロンプト（demo）。
+# a から q までは ed への入力。字下げはタブ。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+pwd; whoami
+set history=20
+ed hello.c
+a
+#include <stdio.h>
+
+main()
+{
+	printf("hello, world\n");
+}
+.
+w
+q
+cc -o hello hello.c
+./hello
+ls -l hello
+size hello

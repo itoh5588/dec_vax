@@ -1,0 +1,15 @@
+# 第8章「ソースをディスクに入れる」
+# 打つ場所: SIMH で動く 4.3BSD の、単一ユーザーの # プロンプト。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+fsck -p
+newfs hp0g rp07
+mount /dev/hp0h /usr
+mkdir /usr/src
+mount /dev/hp0g /usr/src
+cd /usr/src
+mt rew; mt fsf 6; tar xpbf 20 /dev/rmt12
+mkdir new; cd new
+mt rew; mt fsf 7; tar xpbf 20 /dev/rmt12
+cd /
+echo /dev/hp0g:/usr/src:rw:1:3 >> /etc/fstab

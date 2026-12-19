@@ -1,0 +1,22 @@
+# 第10章「ファイルを作る」「EDT で書き換える」
+# 打つ場所: 基板の VMS の $ プロンプト（DEMO）。
+# <Ctrl-Z> は Ctrl キーを押しながら Z。TYPE WHOLE、INSERT END、EXIT は EDT の * への入力。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+CREATE HELLO.TXT
+Hello from VAX/VMS on an FPGA.
+1987 meets 2026.
+<Ctrl-Z>
+TYPE HELLO.TXT
+DIRECTORY
+EDIT HELLO.TXT
+TYPE WHOLE
+INSERT END
+This line was added with EDT.
+<Ctrl-Z>
+TYPE WHOLE
+EXIT
+DIRECTORY
+TYPE HELLO.TXT;1
+PURGE
+DIRECTORY/SIZE/DATE

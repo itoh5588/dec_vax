@@ -1,0 +1,7 @@
+# 第8章「新しいカーネルで起動する」
+# 打つ場所: 基板の 4.3BSD の # プロンプト（root）。/sys/ARTY で始める。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+cp /vmunix /vmunix.generic
+cp vmunix /vmunix
+sync; reboot

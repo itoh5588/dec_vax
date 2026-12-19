@@ -1,0 +1,7 @@
+# 第9章「基板で起動する」
+# 打つ場所: 基板の VMS の $ プロンプト（SYSTEM）。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+SHOW SYSTEM
+SHOW DEVICE D
+SHOW MEMORY/PHYSICAL

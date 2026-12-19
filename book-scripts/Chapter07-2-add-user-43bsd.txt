@@ -1,0 +1,17 @@
+# 第7章「自分の利用者を作る」
+# 打つ場所: 基板の 4.3BSD の # プロンプト（root）。passwd は新しいパスワードを二回聞く。
+# $a から q までは、vipw が呼び出す ed への入力。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+passwd root
+setenv EDITOR ed
+vipw
+$a
+demo::100:10:Demo User:/usr/guest/demo:/bin/csh
+.
+w
+q
+passwd demo
+mkdir /usr/guest/demo
+chown demo.staff /usr/guest/demo
+ls -lgd /usr/guest/demo

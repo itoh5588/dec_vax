@@ -1,0 +1,12 @@
+# 第8章「`config` と `make`」
+# 打つ場所: 基板の 4.3BSD の # プロンプト（root）。/sys/conf で始める。status 0 が出れば成功。
+# 一行ずつ手で打ち、次のプロンプトを待つ（貼り付けると文字が落ちることがある）。
+# ---- ここから下を打つ ----
+mkdir ../ARTY
+config ARTY
+cd ../ARTY
+sh
+make depend > depend.log 2>&1
+make > make.log 2>&1; echo status $?
+size vmunix
+exit
